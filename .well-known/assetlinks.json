@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "app.tikilearning.island",
+      "sha256_cert_fingerprints": [
+        "BC:2A:43:2A:5B:B4:86:1C:31:E3:84:4F:81:0B:B3:BA:DB:A0:D7:57:B9:AC:19:C3:6F:D6:7A:86:B1:BE:45:AC"
+      ]
+    }
+  }
+]
