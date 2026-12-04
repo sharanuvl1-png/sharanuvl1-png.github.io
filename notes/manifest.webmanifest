@@ -1,0 +1,29 @@
+{
+  "name": "Mehitha Notes",
+  "short_name": "Notes",
+  "description": "Fast offline notes with checklists, folders, tags, voice typing and phone–computer sync.",
+  "id": "/notes/",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone"],
+  "background_color": "#f7f5f0",
+  "theme_color": "#e2742f",
+  "orientation": "any",
+  "categories": ["productivity", "utilities"],
+  "icons": [
+    {"src": "icon-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "icon-512.png", "sizes": "512x512", "type": "image/png"},
+    {"src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ],
+  "shortcuts": [
+    {"name": "New note", "url": "./?new=1", "icons": [{"src": "icon-192.png", "sizes": "192x192"}]},
+    {"name": "Voice note", "url": "./?voice=1", "icons": [{"src": "icon-192.png", "sizes": "192x192"}]},
+    {"name": "Today's note", "url": "./?today=1", "icons": [{"src": "icon-192.png", "sizes": "192x192"}]}
+  ],
+  "share_target": {
+    "action": "./",
+    "method": "GET",
+    "params": {"title": "title", "text": "text", "url": "url"}
+  }
+}

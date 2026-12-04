@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en-IN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#f7f5f0" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#16161a" media="(prefers-color-scheme: dark)">
+<meta name="description" content="Mehitha Notes: fast, offline notes with checklists, folders, tags, voice typing and sync between phone and computer.">
+<title>Mehitha Notes</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app" class="app">
+
+  <!-- Sidebar -->
+  <aside id="sidebar" class="sidebar" aria-label="Navigation">
+    <div class="brand">
+      <img src="icon-192.png" alt="" width="30" height="30">
+      <span>Mehitha Notes</span>
+    </div>
+    <button class="btn-primary wide" id="sbNew"><span class="ico">＋</span> New note</button>
+    <nav id="navMain" class="nav"></nav>
+    <div class="nav-head"><span>Folders</span><button class="icon-btn sm" id="addFolder" title="New folder" aria-label="New folder">＋</button></div>
+    <nav id="navFolders" class="nav"></nav>
+    <div class="nav-head"><span>Tags</span></div>
+    <nav id="navTags" class="nav tags"></nav>
+    <div class="sidebar-foot">
+      <button class="sync-pill" id="syncPill" title="Sync"><span class="dot"></span><span id="syncText">Sync off</span></button>
+      <button class="icon-btn" id="themeBtn" title="Theme" aria-label="Switch theme">🌓</button>
+      <button class="icon-btn" id="settingsBtn" title="Settings" aria-label="Settings">⚙</button>
+    </div>
+  </aside>
+  <div id="scrim" class="scrim"></div>
+
+  <!-- List -->
+  <section id="listPane" class="list-pane">
+    <header class="list-head">
+      <button class="icon-btn only-mobile" id="menuBtn" aria-label="Menu">☰</button>
+      <div class="search">
+        <span class="search-ico">⌕</span>
+        <input id="search" type="search" placeholder="Search notes" autocomplete="off" enterkeyhint="search">
+        <kbd class="only-desktop">Ctrl K</kbd>
+      </div>
+      <button class="icon-btn" id="viewBtn" title="Grid or list" aria-label="Switch view">▦</button>
+      <button class="icon-btn" id="sortBtn" title="Sort" aria-label="Sort">⇅</button>
+    </header>
+    <div class="list-title">
+      <h1 id="listTitle">All notes</h1>
+      <span id="listCount" class="muted"></span>
+      <button id="emptyTrash" class="link-btn hidden">Empty trash</button>
+    </div>
+    <div class="quick" id="quickBar">
+      <button class="chip" id="qTodayBtn">📅 Today</button>
+      <button class="chip" id="qListBtn">☑ Checklist</button>
+      <button class="chip" id="qVoiceBtn">🎙 Voice note</button>
+    </div>
+    <div id="notesList" class="notes grid"></div>
+    <div id="emptyState" class="empty hidden"></div>
+  </section>
+
+  <!-- Editor -->
+  <section id="editorPane" class="editor-pane" aria-label="Editor">
+    <div id="noSel" class="no-sel">
+      <div class="no-sel-inner">
+        <img src="icon-512.png" alt="" width="96" height="96">
+        <p>Select a note, or start a new one.</p>
+        <p class="muted small">Tip: press <kbd>Alt N</kbd> for a new note, <kbd>Ctrl K</kbd> to search.</p>
+      </div>
+    </div>
+    <div id="editor" class="editor hidden">
+      <header class="ed-head">
+        <button class="icon-btn" id="backBtn" aria-label="Back">←</button>
+        <select id="folderSel" class="folder-sel" aria-label="Folder"></select>
+        <div class="spacer"></div>
+        <button class="icon-btn" id="micBtn" title="Voice typing" aria-label="Voice typing">🎙</button>
+        <button class="icon-btn" id="modeBtn" title="Read or edit (Ctrl E)" aria-label="Read or edit">👁</button>
+        <button class="icon-btn" id="pinBtn" title="Pin" aria-label="Pin">📌</button>
+        <button class="icon-btn" id="moreBtn" title="More" aria-label="More">⋯</button>
+      </header>
+      <div class="ed-scroll" id="edScroll">
+        <input id="titleIn" class="title-in" placeholder="Title" autocomplete="off" enterkeyhint="next">
+        <div class="ed-meta"><span id="edMeta"></span><span id="edTags" class="ed-tags"></span></div>
+        <textarea id="bodyIn" class="body-in" placeholder="Start writing… use #tags, - [ ] for checklists, **bold**" spellcheck="true"></textarea>
+        <article id="preview" class="preview hidden"></article>
+      </div>
+      <div id="voiceBar" class="voice-bar hidden">
+        <span class="rec-dot"></span><span id="voiceText" class="voice-text">Listening…</span>
+        <button class="btn-small" id="voiceStop">Done</button>
+      </div>
+      <footer class="toolbar" id="toolbar">
+        <button data-md="h" title="Heading">H</button>
+        <button data-md="b" title="Bold (Ctrl B)"><b>B</b></button>
+        <button data-md="i" title="Italic (Ctrl I)"><i>I</i></button>
+        <button data-md="s" title="Strikethrough"><s>S</s></button>
+        <button data-md="ul" title="Bullet list">•</button>
+        <button data-md="ol" title="Numbered list">1.</button>
+        <button data-md="task" title="Checklist item">☑</button>
+        <button data-md="quote" title="Quote">❝</button>
+        <button data-md="code" title="Code">&lt;/&gt;</button>
+        <button data-md="link" title="Link">🔗</button>
+        <button data-md="hr" title="Divider">―</button>
+        <button data-md="date" title="Insert date and time">🕒</button>
+      </footer>
+    </div>
+  </section>
+
+  <button id="fab" class="fab only-mobile" aria-label="New note">＋</button>
+  <button id="fabMic" class="fab fab-mic only-mobile" aria-label="New voice note">🎙</button>
+</div>
+
+<!-- Popover menu -->
+<div id="menu" class="menu hidden" role="menu"></div>
+
+<!-- Modal -->
+<div id="modal" class="modal hidden" role="dialog" aria-modal="true">
+  <div class="modal-card">
+    <header class="modal-head"><h2 id="modalTitle"></h2><button class="icon-btn" id="modalClose" aria-label="Close">✕</button></header>
+    <div id="modalBody" class="modal-body"></div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"><span id="toastText"></span><button id="toastBtn" class="link-btn"></button></div>
+
+<script src="qr.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
