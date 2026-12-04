@@ -11,6 +11,8 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preload" href="fonts/jakarta.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/fraunces.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -48,15 +50,29 @@
       <button class="icon-btn" id="viewBtn" title="Grid or list" aria-label="Switch view">▦</button>
       <button class="icon-btn" id="sortBtn" title="Sort" aria-label="Sort">⇅</button>
     </header>
-    <div class="list-title">
-      <h1 id="listTitle">All notes</h1>
-      <span id="listCount" class="muted"></span>
-      <button id="emptyTrash" class="link-btn hidden">Empty trash</button>
+    <section class="hero" id="hero">
+      <div class="hero-bg" aria-hidden="true"><i></i><i></i><i></i></div>
+      <div class="hero-top">
+        <div>
+          <p class="hero-kicker" id="heroKicker"></p>
+          <h1 id="listTitle">All notes</h1>
+        </div>
+        <span id="listCount" class="hero-count"></span>
+      </div>
+      <div class="stats" id="stats"></div>
+      <button id="emptyTrash" class="hero-btn hidden">Empty trash</button>
+    </section>
+    <div class="capture" id="capture">
+      <span class="cap-ico">✦</span>
+      <input id="capIn" placeholder="Capture a thought… press Enter" autocomplete="off" enterkeyhint="done" aria-label="Quick note">
+      <button class="cap-btn" id="capMic" title="Speak a note" aria-label="Speak a note">🎙</button>
     </div>
     <div class="quick" id="quickBar">
-      <button class="chip" id="qTodayBtn">📅 Today</button>
-      <button class="chip" id="qListBtn">☑ Checklist</button>
-      <button class="chip" id="qVoiceBtn">🎙 Voice note</button>
+      <button class="chip" id="qTodayBtn"><span>☀️</span> Today's page</button>
+      <button class="chip" id="qListBtn"><span>✅</span> Checklist</button>
+      <button class="chip" id="qVoiceBtn"><span>🎙</span> Voice note</button>
+      <button class="chip" id="qIdeaBtn"><span>💡</span> Idea</button>
+      <button class="chip" id="qMeetBtn"><span>🗓</span> Meeting</button>
     </div>
     <div id="notesList" class="notes grid"></div>
     <div id="emptyState" class="empty hidden"></div>
@@ -108,8 +124,13 @@
     </div>
   </section>
 
-  <button id="fab" class="fab only-mobile" aria-label="New note">＋</button>
-  <button id="fabMic" class="fab fab-mic only-mobile" aria-label="New voice note">🎙</button>
+  <nav class="tabbar" id="tabbar" aria-label="Main">
+    <button data-tab="all" class="on"><span class="t-ico">🗒</span><span>Notes</span></button>
+    <button data-tab="tasks"><span class="t-ico">☑</span><span>To-dos</span></button>
+    <button id="fab" class="tab-fab" aria-label="New note"><span>＋</span></button>
+    <button data-tab="drawer"><span class="t-ico">📁</span><span>Folders</span></button>
+    <button data-tab="settings"><span class="t-ico">⚙</span><span>Settings</span></button>
+  </nav>
 </div>
 
 <!-- Popover menu -->

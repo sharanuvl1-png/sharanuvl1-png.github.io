@@ -74,7 +74,7 @@ function displayTitle(n) {
 function plainSnippet(n) {
   let b = n.body;
   if (!n.title.trim()) { const lines = b.split('\n'); const i = lines.findIndex(l => l.trim()); if (i >= 0) lines.splice(i, 1); b = lines.join('\n'); }
-  return b.replace(/```[\s\S]*?```/g, '[code]').replace(/^#+\s*/gm, '').replace(/\*\*|__|~~|`/g, '').replace(/^\s*[-*+] \[[ xX]\] .*$/gm, '').replace(/\n{3,}/g, '\n\n').trim().slice(0, 400);
+  return b.replace(/```[\s\S]*?```/g, '[code]').replace(/^#{1,6}\s+/gm, '').replace(/^(\s*#[\p{L}\p{N}_-]+)+\s*$/gmu, '').replace(/\*\*|__|~~|`/g, '').replace(/^\s*[-*+] \[[ xX]\] .*$/gm, '').replace(/\n{3,}/g, '\n\n').trim().slice(0, 400);
 }
 function fmtWhen(t) {
   const d = new Date(t), diff = (now() - t) / 1000;
@@ -136,6 +136,7 @@ function renderMd(src) {
 function applyTheme() {
   const dark = cfg.theme === 'dark' || (cfg.theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  document.documentElement.dataset.accent = cfg.accent || 'tangerine';
   $$('meta[name="theme-color"]').forEach(m => m.content = dark ? '#16161a' : '#f7f5f0');
 }
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
@@ -223,24 +224,48 @@ function hl(text) {
   for (const w of query.split(/\s+/).filter(Boolean)) out = out.replace(new RegExp('(' + esc(w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'gi'), '<mark>$1</mark>');
   return out;
 }
-function cardHtml(n) {
+function greeting() {
+  const h = +new Date().toLocaleString('en-IN', { ...IST, hour: 'numeric', hour12: false });
+  return h < 5 ? 'Late night thoughts 🌙' : h < 12 ? 'Good morning ☀️' : h < 17 ? 'Good afternoon 🌤' : h < 21 ? 'Good evening 🌆' : 'Good night 🌙';
+}
+const todayShort = () => new Date().toLocaleDateString('en-IN', { ...IST, weekday: 'long', day: 'numeric', month: 'long' });
+const dayKey = t => new Date(t).toLocaleDateString('en-CA', IST);
+function statsHtml() {
+  const ns = liveNotes().filter(n => !n.trashed);
+  const open = ns.filter(n => !n.archived).reduce((a, n) => a + tasksOf(n).filter(t => !t.done).length, 0);
+  const days = new Set(); ns.forEach(n => { days.add(dayKey(n.createdAt)); days.add(dayKey(n.updatedAt)); });
+  let streak = 0, d = now();
+  if (!days.has(dayKey(d))) d -= 864e5;
+  while (days.has(dayKey(d))) { streak++; d -= 864e5; }
+  const week = ns.filter(n => now() - n.updatedAt < 7 * 864e5).length;
+  const tile = (v, l) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`;
+  return tile(ns.filter(n => !n.archived).length, 'notes') + tile(open, 'to-dos') + tile(week, 'this week') + tile(streak + '🔥', 'streak');
+}
+function cardHtml(n, i = 0) {
   const tasks = tasksOf(n), tags = tagsOf(n);
   const done = tasks.filter(t => t.done).length;
   const snip = plainSnippet(n);
   const taskList = tasks.length ? `<ul class="tasks">${tasks.slice(0, 4).map(t => `<li class="${t.done ? 'done' : ''}"><input type="checkbox" data-line="${t.line}"${t.done ? ' checked' : ''}${n.trashed ? ' disabled' : ''}><span>${hl(t.text.replace(/\*\*|~~|`/g, ''))}</span></li>`).join('')}${tasks.length > 4 ? `<li class="muted">+ ${tasks.length - 4} more</li>` : ''}</ul>` : '';
   const folder = n.folder && db.folders[n.folder] && !db.folders[n.folder].deleted && view.kind !== 'folder' ? `<span>📁 ${esc(db.folders[n.folder].name)}</span>` : '';
-  return `<div class="card ${n.color ? 'c-' + n.color : ''} ${n.id === currentId ? 'sel' : ''}" data-id="${n.id}" tabindex="0">
+  return `<div class="card ${n.color ? 'c-' + n.color : ''} ${n.id === currentId ? 'sel' : ''}" data-id="${n.id}" tabindex="0" style="--i:${Math.min(i, 12)}">
     ${n.pinned && !n.trashed ? '<span class="pin">📌</span>' : ''}
     <h3>${hl(displayTitle(n))}</h3>
     ${snip ? `<div class="snip">${hl(snip)}</div>` : ''}${taskList}
-    <div class="foot"><span>${fmtWhen(n.updatedAt)}</span>${folder}${tags.slice(0, 3).map(t => `<span class="tag">#${esc(t)}</span>`).join('')}${tasks.length ? `<span class="prog">${done}/${tasks.length}</span>` : ''}</div>
+    <div class="foot"><span>${fmtWhen(n.updatedAt)}</span>${folder}${tags.slice(0, 3).map(t => `<span class="tag">#${esc(t)}</span>`).join('')}${tasks.length ? `<span class="prog"><span class="bar"><i style="width:${Math.round(done / tasks.length * 100)}%"></i></span>${done}/${tasks.length}</span>` : ''}</div>
   </div>`;
 }
 function renderList() {
   const ns = filtered();
   const titles = { all: 'All notes', pinned: 'Pinned', tasks: 'To-dos', archive: 'Archive', trash: 'Trash', unfiled: 'Unfiled' };
-  $('#listTitle').textContent = view.kind === 'folder' ? (db.folders[view.id]?.name || 'Folder') : view.kind === 'tag' ? '#' + view.id : titles[view.kind];
-  $('#listCount').textContent = ns.length ? `${ns.length} note${ns.length > 1 ? 's' : ''}` : '';
+  const home = view.kind === 'all' && !query;
+  const kickers = { pinned: 'Smart list', tasks: 'Smart list', archive: 'Stored away', trash: 'Kept for 30 days', unfiled: 'Smart list', folder: 'Folder', tag: 'Tag', all: 'Search' };
+  $('#hero').className = 'hero' + (home ? ' home' : '');
+  $('#heroKicker').textContent = home ? todayShort() : (query ? `Results for “${query}”` : kickers[view.kind]);
+  $('#listTitle').textContent = home ? greeting() : view.kind === 'folder' ? (db.folders[view.id]?.name || 'Folder') : view.kind === 'tag' ? '#' + view.id : titles[view.kind];
+  $('#listCount').textContent = home ? '' : ns.length ? `${ns.length} note${ns.length > 1 ? 's' : ''}` : '';
+  $('#stats').innerHTML = home ? statsHtml() : '';
+  $('#capture').classList.toggle('hidden', view.kind === 'trash' || view.kind === 'archive');
+  $$('#tabbar [data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === view.kind));
   $('#emptyTrash').classList.toggle('hidden', !(view.kind === 'trash' && ns.length));
   $('#quickBar').classList.toggle('hidden', view.kind === 'trash' || view.kind === 'archive');
   const list = $('#notesList');
@@ -250,8 +275,9 @@ function renderList() {
   const showGroups = !['pinned', 'trash', 'archive'].includes(view.kind) && !query;
   const pinned = showGroups ? ns.filter(n => n.pinned) : [];
   const rest = showGroups ? ns.filter(n => !n.pinned) : ns;
-  if (pinned.length) html += '<div class="group-label">Pinned</div>' + pinned.map(cardHtml).join('') + (rest.length ? '<div class="group-label">Others</div>' : '');
-  html += rest.map(cardHtml).join('');
+  let k = 0; const ch = n => cardHtml(n, k++);
+  if (pinned.length) html += '<div class="group-label">📌 Pinned</div>' + pinned.map(ch).join('') + (rest.length ? '<div class="group-label">Recent</div>' : '');
+  html += rest.map(ch).join('');
   list.innerHTML = html;
   const empty = $('#emptyState');
   empty.classList.toggle('hidden', ns.length > 0);
@@ -264,7 +290,7 @@ function renderList() {
 $('#notesList').addEventListener('click', e => {
   const cb = e.target.closest('input[type=checkbox]');
   const card = e.target.closest('.card'); if (!card) return;
-  if (cb) { e.stopPropagation(); toggleTask(card.dataset.id, +cb.dataset.line); return; }
+  if (cb) { e.stopPropagation(); toggleTask(card.dataset.id, +cb.dataset.line); if (cb.checked) burst(e.clientX, e.clientY); return; }
   openNote(card.dataset.id);
 });
 $('#notesList').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.classList.contains('card')) openNote(e.target.dataset.id); });
@@ -314,7 +340,7 @@ function toggleTask(id, line) {
   const lines = n.body.split('\n');
   lines[line] = lines[line].replace(/\[( |x|X)\]/, (_, c) => c === ' ' ? '[x]' : '[ ]');
   n.body = lines.join('\n'); touch(n); persist();
-  if (id === currentId) { $('#bodyIn').value = n.body; if (cfg.mode === 'read') renderPreview(); }
+  if (id === currentId) { $('#bodyIn').value = n.body; if (modeNow === 'read') renderPreview(); }
   renderList(); renderSidebar(); scheduleSync();
 }
 function noteMenu(id, x, y) {
@@ -373,7 +399,7 @@ function openNote(id, opts = {}) {
   const ro = !!n.trashed;
   titleIn.readOnly = bodyIn.readOnly = ro;
   fillFolderSel(); updatePinBtn(); applyEditorColor(); refreshEditorMeta();
-  setMode(ro ? 'read' : (opts.mode || (n.body.trim() && tasksOf(n).length && isMobile() ? 'read' : cfg.mode)), false);
+  setMode(ro ? 'read' : (opts.mode || (n.body.trim() ? 'read' : 'edit')), false);
   $('#app').classList.add('editing');
   if (isMobile() && history.state?.ed !== 1) history.pushState({ ed: 1 }, '');
   $$('.card.sel').forEach(c => c.classList.remove('sel'));
@@ -482,7 +508,7 @@ $('#toolbar').addEventListener('mousedown', e => e.preventDefault());
 $('#toolbar').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
   const n = db.notes[currentId]; if (!n || n.trashed) return;
-  if (cfg.mode === 'read') setMode('edit');
+  if (modeNow === 'read') setMode('edit');
   const k = b.dataset.md;
   if (k === 'b') wrap('**');
   else if (k === 'i') wrap('*');
@@ -513,13 +539,24 @@ function renderPreview() { const n = db.notes[currentId]; if (n) preview.innerHT
 $('#modeBtn').onclick = () => { const n = db.notes[currentId]; if (n?.trashed) return; setMode(modeNow === 'read' ? 'edit' : 'read'); if (modeNow === 'edit') bodyIn.focus(); };
 preview.addEventListener('click', e => {
   const cb = e.target.closest('input[type=checkbox]');
-  if (cb) { toggleTask(currentId, +cb.dataset.line); return; }
+  if (cb) { toggleTask(currentId, +cb.dataset.line); if (cb.checked) burst(e.clientX, e.clientY); return; }
   const tag = e.target.closest('.tag'); if (tag) { setView('tag', tag.dataset.tag); if (isMobile()) closeEditor(); return; }
   if (e.target.closest('a')) return;
   if (getSelection().toString()) return;
   if (db.notes[currentId]?.trashed) return;
   setMode('edit'); bodyIn.focus();
 });
+
+// little celebration when a to-do is ticked
+function burst(x, y) {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  for (let i = 0; i < 10; i++) {
+    const p = document.createElement('i'); p.className = 'spark';
+    const a = (Math.PI * 2 * i) / 10, d = 26 + Math.random() * 18;
+    p.style.cssText = `left:${x}px;top:${y}px;--dx:${Math.cos(a) * d}px;--dy:${Math.sin(a) * d}px;--h:${i * 36}`;
+    document.body.appendChild(p); setTimeout(() => p.remove(), 650);
+  }
+}
 
 // ---------- Voice typing ----------
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -584,7 +621,28 @@ $('#qTodayBtn').onclick = todayNote;
 $('#qListBtn').onclick = () => { newNote({ body: '- [ ] ', focus: 'title' }); };
 const voiceNote = () => { newNote({ focus: 'body' }); setTimeout(startVoice, 150); };
 $('#qVoiceBtn').onclick = voiceNote;
-$('#fabMic').onclick = voiceNote;
+$('#capMic').onclick = voiceNote;
+$('#qIdeaBtn').onclick = () => newNote({ title: '💡 ', body: '**The idea in one line:** \n\n## Why it could work\n- \n\n## Risks\n- \n\n## Next steps\n- [ ] \n\n#idea', focus: 'title' });
+$('#qMeetBtn').onclick = () => newNote({ title: 'Meeting · ' + new Date().toLocaleDateString('en-IN', { ...IST, day: 'numeric', month: 'short' }), body: '**With:** \n\n## Notes\n- \n\n## Decisions\n- \n\n## Action items\n- [ ] \n\n#meeting', focus: 'body', cursor: 10 });
+$('#capIn').addEventListener('keydown', e => {
+  if (e.key !== 'Enter' || e.isComposing) return;
+  const v = e.target.value.trim(); if (!v) return;
+  e.preventDefault();
+  const t = now();
+  const isTask = /^(\[\]|\[ \]|todo:?|- \[ \])\s*/i.test(v);
+  const n = { id: uid(), title: '', body: isTask ? '- [ ] ' + v.replace(/^(\[\]|\[ \]|todo:?|- \[ \])\s*/i, '') : v, folder: view.kind === 'folder' ? view.id : null, pinned: false, archived: false, trashed: false, color: '', createdAt: t, updatedAt: t };
+  db.notes[n.id] = n; e.target.value = ''; commit();
+  const c = $(`.card[data-id="${n.id}"]`); c && c.classList.add('pop');
+  toast('Saved ✓', null, ['Open', () => openNote(n.id, { focus: 'body' })]);
+});
+$('#tabbar').addEventListener('click', e => {
+  const b = e.target.closest('button[data-tab]'); if (!b) return;
+  const t = b.dataset.tab;
+  if (t === 'drawer') { $('#menuBtn').click(); return; }
+  if (t === 'settings') { openSettings(); return; }
+  if (currentId) closeEditor();
+  setView(t); $('#listPane').scrollTop = 0;
+});
 $('#fab').onclick = () => newNote();
 $('#sbNew').onclick = () => newNote();
 $('#menuBtn').onclick = () => { $('#app').classList.add('drawer'); history.pushState({ dr: 1 }, ''); };
@@ -650,12 +708,14 @@ function confirmModal(title, text, btn, cb) {
   });
 }
 let toastTimer;
-function toast(text, undo) {
+function toast(text, undo, action) {
   $('#toastText').textContent = text;
-  const b = $('#toastBtn'); b.classList.toggle('hidden', !undo); b.textContent = 'Undo';
-  b.onclick = () => { undo && undo(); $('#toast').classList.add('hidden'); };
+  const fn = undo || action?.[1];
+  const b = $('#toastBtn'); b.classList.toggle('hidden', !fn); b.textContent = action ? action[0] : 'Undo';
+  b.onclick = () => { fn && fn(); $('#toast').classList.add('hidden'); };
+  $('#toast').classList.remove('show'); void $('#toast').offsetWidth; $('#toast').classList.add('show');
   $('#toast').classList.remove('hidden');
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => $('#toast').classList.add('hidden'), undo ? 5000 : 2200);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => $('#toast').classList.add('hidden'), fn ? 5000 : 2200);
 }
 function download(name, text, type = 'application/json') {
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click();
@@ -848,6 +908,8 @@ function openSettings(section) {
     <h3>Sync between phone and computer</h3>${syncHtml}
     <h3>Appearance</h3>
     <div class="seg" id="sTheme">${['system', 'light', 'dark'].map(t => `<button data-t="${t}" class="${cfg.theme === t ? 'on' : ''}">${t[0].toUpperCase() + t.slice(1)}</button>`).join('')}</div>
+    <h3>Accent colour</h3>
+    <div class="accents" id="sAccent">${[['tangerine', 'Tangerine'], ['ocean', 'Ocean'], ['forest', 'Forest'], ['grape', 'Grape'], ['rose', 'Rose'], ['ink', 'Ink']].map(([k, l]) => `<button data-a="${k}" class="acc acc-${k} ${(cfg.accent || 'tangerine') === k ? 'on' : ''}" title="${l}" aria-label="${l}"></button>`).join('')}</div>
     <h3>Voice typing language</h3>
     <div class="field"><select id="sLang">${[['en-IN', 'English (India)'], ['hi-IN', 'Hindi'], ['kn-IN', 'Kannada'], ['mr-IN', 'Marathi'], ['te-IN', 'Telugu'], ['ta-IN', 'Tamil'], ['en-US', 'English (US)'], ['en-GB', 'English (UK)']].map(([v, l]) => `<option value="${v}" ${cfg.lang === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
     <p class="muted small">Say “new line”, “full stop”, “comma”, or “next item” (adds a checklist item) while dictating.</p>
@@ -858,6 +920,7 @@ function openSettings(section) {
     <p class="muted small">Mehitha Notes · ${liveNotes().filter(n => !n.trashed).length} notes on this device</p>
   `, b => {
     $('#sTheme', b).onclick = e => { const t = e.target.closest('button')?.dataset.t; if (!t) return; cfg.theme = t; saveCfg(); applyTheme(); $$('#sTheme button', b).forEach(x => x.classList.toggle('on', x.dataset.t === t)); };
+    $('#sAccent', b).onclick = e => { const a = e.target.closest('button')?.dataset.a; if (!a) return; cfg.accent = a; saveCfg(); applyTheme(); $$('#sAccent button', b).forEach(x => x.classList.toggle('on', x.dataset.a === a)); };
     $('#sLang', b).onchange = e => { cfg.lang = e.target.value; saveCfg(); };
     const inst = $('#sInstall', b);
     if (inst) inst.onclick = async () => { if (installEvt) { installEvt.prompt(); await installEvt.userChoice; installEvt = null; closeModal(); } else toast('Use the browser menu → “Install app” or “Add to Home screen”.'); };
