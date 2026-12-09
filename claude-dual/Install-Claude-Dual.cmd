@@ -13,12 +13,16 @@ $LauncherCode = @'
   -Name Personal  : the normal Claude app (your existing sign-in, nothing changes)
   -Name Office    : a second, fully separate Claude with its own data folder
   Any other name     : another separate Claude (e.g. -Name Test)
+  -FinishSignIn      : after signing in through the browser, right-click
+                       "Open Claude" > Copy link, then run this. It sends the
+                       sign-in to this profile instead of the normal app.
 
   The Claude program is found fresh on every launch, so app updates do not
   break the shortcuts.
 #>
 param(
-  [string]$Name = 'Office'
+  [string]$Name = 'Office',
+  [switch]$FinishSignIn   # take the claude:// sign-in link from the clipboard and hand it to this profile
 )
 $ErrorActionPreference = 'Stop'
 $Root = Join-Path $env:LOCALAPPDATA 'ClaudeDual'
@@ -89,9 +93,22 @@ if (-not $claude.Exe -or -not (Test-Path $claude.Exe)) {
 $dataDir = Join-Path $Root $Name
 New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
 
+$argsList = @("--user-data-dir=`"$dataDir`"")
+if ($FinishSignIn) {
+  Add-Type -AssemblyName System.Windows.Forms | Out-Null
+  $link = ([System.Windows.Forms.Clipboard]::GetText()).Trim()
+  if ($link -notmatch '^claude://') {
+    Show-Error ("No Claude sign-in link copied yet.`n`n" +
+      "1. In the browser page that says 'Finish sign-in in the Claude app', right-click the 'Open Claude' button.`n" +
+      "2. Choose 'Copy link'.`n3. Open 'Claude $Name sign-in' again.")
+    exit 1
+  }
+  $argsList += "`"$link`""
+}
+
 # A separate --user-data-dir gives this window its own sign-in, chats cache,
 # settings and single-instance lock, so it runs next to the normal app.
-Start-Process -FilePath $claude.Exe -ArgumentList @("--user-data-dir=`"$dataDir`"") -WorkingDirectory (Split-Path $claude.Exe)
+Start-Process -FilePath $claude.Exe -ArgumentList $argsList -WorkingDirectory (Split-Path $claude.Exe)
 
 '@
 <#
@@ -114,7 +131,7 @@ $StartMenu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Claude Dual'
 
 if ($Uninstall) {
   foreach ($p in $Profiles) {
-    Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $Desktop "Claude $p.lnk")
+    Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $Desktop "Claude $p.lnk"), (Join-Path $Desktop "Claude $p sign-in.lnk")
   }
   Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $StartMenu
   if ($RemoveData) { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $Root }
@@ -159,6 +176,16 @@ foreach ($p in $Profiles) {
     $lnk.Description      = "Claude ($p)"
     $lnk.WindowStyle      = 7   # start minimized so no console flashes
     $lnk.Save()
+    if ($p -ne 'Personal') {
+      $lnk = $shell.CreateShortcut((Join-Path $dir "Claude $p sign-in.lnk"))
+      $lnk.TargetPath       = $ps
+      $lnk.Arguments        = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -STA -File `"$Launcher`" -Name $p -FinishSignIn"
+      $lnk.WorkingDirectory = $Root
+      $lnk.IconLocation     = $script:IconLocation
+      $lnk.Description      = "Finish Claude ($p) sign-in from a copied link"
+      $lnk.WindowStyle      = 7
+      $lnk.Save()
+    }
   }
 }
 
@@ -167,5 +194,5 @@ Write-Host 'Done! You now have these shortcuts on your Desktop and in Start:' -F
 $Profiles | ForEach-Object { Write-Host "   Claude $_" }
 Write-Host ''
 Write-Host 'Open "Claude Personal" first, then "Claude Office" and sign in with your office account.'
-Write-Host 'Tip: in the Office window use "Continue with email" and type the code, so the sign-in'
-Write-Host 'does not jump to your Personal window.'
+Write-Host 'If the browser says "Finish sign-in in the Claude app": right-click "Open Claude",'
+Write-Host 'choose "Copy link", then open the "Claude Office sign-in" shortcut.'
