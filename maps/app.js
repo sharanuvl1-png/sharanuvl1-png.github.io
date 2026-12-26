@@ -15,10 +15,12 @@ const store = {
 };
 
 /* ---------- map and layers ---------- */
-const map = L.map('map', { zoomControl: false, maxBounds: [[-5, 55], [45, 110]], worldCopyJump: false })
+const map = L.map('map', { zoomControl: false, preferCanvas: true, maxBounds: [[-5, 55], [45, 110]], worldCopyJump: false })
   .fitBounds(INDIA);
 const LAYERS = {
-  Street: L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap contributors' }),
+  // CARTO's CDN serves OpenStreetMap data much faster in India than the volunteer OSM tile servers.
+  Street: L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', { maxZoom: 20, subdomains: 'abcd', attribution: '© OpenStreetMap contributors © CARTO' }),
+  OSM: L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap contributors' }),
   Satellite: L.layerGroup([
     L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, attribution: 'Imagery © Esri' }),
     L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19 })
@@ -37,10 +39,25 @@ const boundaryLayer = L.featureGroup().addTo(map);
 let pickMarker = null;
 
 /* ---------- helpers ---------- */
-function toast(msg, ms = 2600) {
-  const t = $('#toast'); t.textContent = msg; t.hidden = false;
+function toast(msg, ms = 2600, err = false) {
+  const t = $('#toast'); t.textContent = msg; t.hidden = false; t.classList.toggle('err', err);
   clearTimeout(toast.t); toast.t = setTimeout(() => (t.hidden = true), ms);
 }
+// Everything that waits on the network goes through work(): a moving bar at the top and a
+// "Loading…" pill show while it runs, so it's always clear the app is doing something.
+const jobs = new Map(); let jobId = 0;
+function paintBusy() {
+  $('#busy').hidden = !jobs.size;
+  const last = [...jobs.values()].pop();
+  $('#status').hidden = !last; if (last) $('#status').textContent = last;
+}
+async function work(label, fn) {
+  const id = ++jobId; jobs.set(id, label); paintBusy();
+  try { return await fn(); } finally { jobs.delete(id); paintBusy(); }
+}
+const slowNet = () => toast(navigator.onLine ? 'The map service is slow right now. Try again.' : 'You are offline. Check your internet.', 3500, true);
+window.addEventListener('offline', () => toast('You are offline. Saved map areas still show.', 4000, true));
+window.addEventListener('online', () => toast('Back online'));
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 function dist(a, b) { // metres, haversine
   const R = 6371000, r = Math.PI / 180;
@@ -59,17 +76,25 @@ function say(text) {
   if (!('speechSynthesis' in window)) return;
   const u = new SpeechSynthesisUtterance(text); u.lang = 'en-IN'; speechSynthesis.cancel(); speechSynthesis.speak(u);
 }
-async function getJSON(url, opts) {
-  const r = await fetch(url, opts); if (!r.ok) throw new Error(r.status + ' ' + url.split('?')[0]); return r.json();
+async function getJSON(url, opts = {}, ms = 15000) {
+  const ac = new AbortController(); const t = setTimeout(() => ac.abort(), ms);
+  opts.signal?.addEventListener('abort', () => ac.abort());
+  try {
+    const r = await fetch(url, { ...opts, signal: ac.signal });
+    if (!r.ok) throw new Error(r.status + ' ' + url.split('?')[0]);
+    return await r.json();
+  } finally { clearTimeout(t); }
 }
-async function overpass(q) {
-  let err;
-  for (const ep of OVERPASS) {
-    try { return await getJSON(ep, { method: 'POST', body: 'data=' + encodeURIComponent('[out:json][timeout:25];' + q) , headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }); }
-    catch (e) { err = e; }
-  }
-  throw err;
+// Ask both Overpass servers at once and use whichever answers first.
+async function overpass(q, ms = 20000) {
+  const ac = new AbortController();
+  const body = 'data=' + encodeURIComponent(`[out:json][timeout:${Math.round(ms / 1000)}];` + q);
+  try {
+    return await Promise.any(OVERPASS.map(ep => getJSON(ep, { method: 'POST', body, signal: ac.signal, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }, ms)));
+  } catch (e) { throw e.errors?.[0] || e; }
+  finally { ac.abort(); }
 }
+const errBox = (msg, retryId) => `<p class="warn">${msg}</p>${retryId ? `<button class="retry primary" id="${retryId}">↻ Try again</button>` : ''}`;
 const sheet = $('#sheet');
 function showSheet(html) { $('#sheetBody').innerHTML = html; sheet.classList.remove('min'); fitFabs(); $('#sheetBody').scrollTop = 0; }
 function fitFabs() { requestAnimationFrame(() => document.documentElement.style.setProperty('--sheet', sheet.offsetHeight + 'px')); }
@@ -93,12 +118,21 @@ function updateMe(pos) {
     meCircle = L.circle(me, { radius: pos.coords.accuracy, weight: 0, fillOpacity: .08 }).addTo(map);
   } else { meMarker.setLatLng(me); meCircle.setLatLng(me).setRadius(pos.coords.accuracy); }
 }
+// Quick network/Wi-Fi fix first (about a second), then sharpen with GPS in the background.
 function locate(fly = true) {
-  return new Promise((res, rej) => {
-    if (!navigator.geolocation) { toast('Location is not available on this device'); return rej(); }
-    navigator.geolocation.getCurrentPosition(p => { updateMe(p); if (fly) map.flyTo(me, Math.max(map.getZoom(), 15)); res(me); },
-      e => { toast(e.code === 1 ? 'Allow location access to use this' : 'Could not get your location'); rej(e); },
-      { enableHighAccuracy: true, timeout: 12000, maximumAge: 20000 });
+  if (!navigator.geolocation) { toast('Location is not available on this device', 3000, true); return Promise.reject(); }
+  const get = o => new Promise((res, rej) => navigator.geolocation.getCurrentPosition(res, rej, o));
+  return work('Finding your location…', async () => {
+    let p;
+    try { p = await get({ enableHighAccuracy: false, timeout: 6000, maximumAge: 300000 }); }
+    catch (e) {
+      if (e.code === 1) { toast('Allow location for this site in Chrome settings', 4000, true); throw e; }
+      try { p = await get({ enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 }); }
+      catch (e2) { toast('Could not get your location. Turn on location (GPS).', 4000, true); throw e2; }
+    }
+    updateMe(p); if (fly) map.flyTo(me, Math.max(map.getZoom(), 15));
+    if (p.coords.accuracy > 100) get({ enableHighAccuracy: true, timeout: 20000, maximumAge: 0 }).then(updateMe).catch(() => {});
+    return me;
   });
 }
 $('#locBtn').onclick = () => locate().catch(() => {});
@@ -120,6 +154,7 @@ async function search(pickFirst) {
   const m = q.match(/^\s*(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)\s*$/);
   if (m) { ul.hidden = true; return openPlace({ name: q, lat: +m[1], lng: +m[2] }); }
   let items = [];
+  await work('Searching…', async () => {
   try {
     const d = await getJSON(`${PHOTON}?q=${encodeURIComponent(q)}&limit=8&lang=en&bbox=68,6.5,97.5,37.1&lat=${c.lat}&lon=${c.lng}`);
     items = d.features.map(f => ({ name: f.properties.name || photonLabel(f.properties), sub: photonLabel(f.properties), lat: f.geometry.coordinates[1], lng: f.geometry.coordinates[0], osm: f.properties.osm_type && (f.properties.osm_type + f.properties.osm_id), tags: { type: f.properties.osm_value } }));
@@ -128,8 +163,9 @@ async function search(pickFirst) {
     try {
       const d = await getJSON(`${NOMINATIM}/search?format=jsonv2&countrycodes=in&limit=8&q=${encodeURIComponent(q)}`);
       items = d.map(r => ({ name: r.name || r.display_name.split(',')[0], sub: r.display_name, lat: +r.lat, lng: +r.lon, tags: { type: r.type } }));
-    } catch { toast('Search is offline. Check your internet.'); }
+    } catch { slowNet(); }
   }
+  });
   if (q !== $('#q').value.trim()) return;
   items.forEach(i => (i.d = dist(c, i)));
   ul.innerHTML = items.length ? '' : '<li>No match in India. Try another spelling.</li>';
@@ -212,55 +248,63 @@ map.on('contextmenu', async e => {
   const p = { name: 'Dropped pin', lat: +e.latlng.lat.toFixed(6), lng: +e.latlng.lng.toFixed(6) };
   openPlace(p, true);
   try {
-    const r = await getJSON(`${NOMINATIM}/reverse?format=jsonv2&zoom=18&lat=${p.lat}&lon=${p.lng}`);
+    const r = await work('Getting address…', () => getJSON(`${NOMINATIM}/reverse?format=jsonv2&zoom=18&lat=${p.lat}&lon=${p.lng}`, {}, 8000));
     if (current === p && r.display_name) { p.name = r.name || r.display_name.split(',')[0]; p.sub = r.display_name; openPlace(p, true); }
   } catch { /* keep the pin */ }
 });
 
 /* ---------- nearest places ---------- */
 const CATS = {
-  hospital: ['🏥', 'nwr["amenity"~"^(hospital|clinic|doctors)$"]'],
-  fuel: ['⛽', 'nwr["amenity"="fuel"]'],
-  atm: ['🏧', 'nwr["amenity"="atm"];nwr["amenity"="bank"]["atm"="yes"]'],
-  pharmacy: ['💊', 'nwr["amenity"="pharmacy"]'],
-  ev: ['🔌', 'nwr["amenity"="charging_station"]'],
-  toilets: ['🚻', 'nwr["amenity"="toilets"]'],
-  food: ['🍛', 'nwr["amenity"~"^(restaurant|fast_food|cafe|food_court)$"]'],
-  police: ['🚓', 'nwr["amenity"="police"]'],
-  bus: ['🚌', 'nwr["highway"="bus_stop"];nwr["amenity"="bus_station"]'],
-  rail: ['🚉', 'nwr["railway"~"^(station|halt)$"]'],
-  temple: ['🛕', 'nwr["amenity"="place_of_worship"]'],
-  parking: ['🅿️', 'nwr["amenity"="parking"]']
+  hospital: ['🏥', 'nw["amenity"~"^(hospital|clinic|doctors)$"]'],
+  fuel: ['⛽', 'nw["amenity"="fuel"]'],
+  atm: ['🏧', 'nw["amenity"="atm"];nw["amenity"="bank"]["atm"="yes"]'],
+  pharmacy: ['💊', 'nw["amenity"="pharmacy"]'],
+  ev: ['🔌', 'nw["amenity"="charging_station"]'],
+  toilets: ['🚻', 'nw["amenity"="toilets"]'],
+  food: ['🍛', 'nw["amenity"~"^(restaurant|fast_food|cafe|food_court)$"]'],
+  police: ['🚓', 'nw["amenity"="police"]'],
+  bus: ['🚌', 'nw["highway"="bus_stop"];nw["amenity"="bus_station"]'],
+  rail: ['🚉', 'nw["railway"~"^(station|halt)$"]'],
+  temple: ['🛕', 'nw["amenity"="place_of_worship"]'],
+  parking: ['🅿️', 'nw["amenity"="parking"]']
 };
 const catLabel = k => document.querySelector(`#chips [data-cat="${k}"]`).textContent.replace(/^\S+\s/, '');
 document.querySelectorAll('#chips button').forEach(b => (b.onclick = () => nearest(b.dataset.cat)));
 
 async function nearest(cat) {
   document.querySelectorAll('#chips button').forEach(b => b.classList.toggle('on', b.dataset.cat === cat));
+  const [emoji, sel] = CATS[cat];
+  const title = `<h2>${emoji} Nearest ${esc(catLabel(cat).toLowerCase())}</h2>`;
+  showSheet(`${title}<p class="muted"><span class="spin"></span>Finding your location…</p>`);
   let c = me;
   if (!c) { try { c = await locate(false); } catch { c = map.getCenter(); toast('Showing near the map centre'); } }
-  const [emoji, sel] = CATS[cat];
-  showSheet(`<h2>${emoji} Nearest ${esc(catLabel(cat).toLowerCase())}</h2><p class="muted">Searching…</p>`);
+  showSheet(`${title}<p class="muted"><span class="spin"></span>Searching nearby…</p>`);
   let found = [];
-  for (const radius of [1500, 5000, 15000]) {
+  const t0 = Date.now();
+  for (const radius of [3000, 12000]) {
     const parts = sel.split(';').map(s => `${s}(around:${radius},${c.lat},${c.lng});`).join('');
     try {
-      const d = await overpass(`(${parts});out center tags 60;`);
+      const d = await work(`Finding ${catLabel(cat).toLowerCase()} within ${radius / 1000} km…`, () => overpass(`(${parts});out center tags 80;`, 15000));
       found = d.elements.map(e => ({
         lat: e.lat ?? e.center?.lat, lng: e.lon ?? e.center?.lon, tags: e.tags || {},
         name: e.tags?.name || e.tags?.brand || e.tags?.operator || catLabel(cat)
       })).filter(p => p.lat != null);
-    } catch { showSheet(`<h2>${emoji} Nearest ${esc(catLabel(cat).toLowerCase())}</h2><p class="warn">The places service is busy. Try again in a minute.</p>`); return; }
+    } catch {
+      showSheet(title + errBox(navigator.onLine ? 'The places service is slow right now.' : 'You are offline.', 'retryNear'));
+      $('#retryNear').onclick = () => nearest(cat); return;
+    }
     if (found.length >= 3) break;
+    showSheet(`${title}<p class="muted"><span class="spin"></span>Only ${found.length} close by. Looking further…</p>`);
   }
+  console.log('nearest', cat, Date.now() - t0, 'ms');
   found.forEach(p => { p.d = dist(c, p); p.sub = placeAddress(p.tags); });
   found.sort((a, b) => a.d - b.d); found = found.slice(0, 25);
   placesLayer.clearLayers();
   found.forEach(p => L.marker([p.lat, p.lng], { icon: L.divIcon({ className: 'pin', html: emoji, iconSize: [22, 22], iconAnchor: [11, 11] }) })
     .on('click', () => openPlace(p, true)).addTo(placesLayer));
-  if (!found.length) { showSheet(`<h2>${emoji} Nearest ${esc(catLabel(cat).toLowerCase())}</h2><p class="muted">None mapped within 15 km.</p>`); return; }
+  if (!found.length) { showSheet(`${title}<p class="muted">None mapped within 12 km.</p>`); return; }
   map.fitBounds(L.latLngBounds([c, ...found.slice(0, 5).map(p => [p.lat, p.lng])]).pad(0.2));
-  showSheet(`<h2>${emoji} Nearest ${esc(catLabel(cat).toLowerCase())}</h2><ul class="list" id="nearList"></ul>`);
+  showSheet(`${title}<p class="muted">${found.length} found, closest first</p><ul class="list" id="nearList"></ul>`);
   found.forEach(p => {
     const li = document.createElement('li');
     li.innerHTML = `<span class="dist">${fmtDist(p.d)}</span><div class="t"><b>${esc(p.name)}</b><small>${esc(p.sub || p.tags.opening_hours || '')}</small></div><button>Go</button>`;
@@ -272,35 +316,49 @@ async function nearest(cat) {
 
 /* ---------- speed breakers ---------- */
 const BUMP_Q = 'node["traffic_calming"~"^(bump|hump|table|cushion|rumble_strip|dip|yes)$"]';
+const CELL = 0.05; // ~5 km grid; each cell is fetched once per session
 let bumpsOn = store.get('bumpsOn', true);
 let bumpCache = new Map(); // id -> latlng
+const loadedCells = new Set();
 const myBumps = () => store.get('bumps', []);
+const bumpStyle = { radius: 6, color: '#fff', weight: 2, fillColor: '#f59e0b', fillOpacity: 1, interactive: false };
 function drawBumps() {
   bumpLayer.clearLayers();
-  if (!bumpsOn) return;
+  if (!bumpsOn || map.getZoom() < 14) return;
   const b = map.getBounds().pad(0.1);
-  bumpCache.forEach(ll => { if (b.contains(ll)) L.marker(ll, { icon: L.divIcon({ className: 'bump', iconSize: [14, 14] }), interactive: false }).addTo(bumpLayer); });
-  myBumps().forEach(ll => L.marker(ll, { icon: L.divIcon({ className: 'bump mine', iconSize: [14, 14] }) })
+  bumpCache.forEach(ll => { if (b.contains(ll)) L.circleMarker(ll, bumpStyle).addTo(bumpLayer); });
+  myBumps().forEach(ll => L.circleMarker(ll, { ...bumpStyle, fillColor: '#dc2626', interactive: true })
     .bindPopup('Your speed breaker <button onclick="removeMyBump(' + ll.lat + ',' + ll.lng + ')">Remove</button>').addTo(bumpLayer));
 }
+// Fetch speed breakers for the grid cells covering bounds that aren't loaded yet. Returns how many cells were fetched.
 async function loadBumps(bounds) {
-  const s = bounds.getSouth(), w = bounds.getWest(), n = bounds.getNorth(), e = bounds.getEast();
-  const d = await overpass(`(${BUMP_Q}(${s},${w},${n},${e}););out 2000;`);
+  const cells = [];
+  for (let y = Math.floor(bounds.getSouth() / CELL); y <= Math.floor(bounds.getNorth() / CELL); y++)
+    for (let x = Math.floor(bounds.getWest() / CELL); x <= Math.floor(bounds.getEast() / CELL); x++)
+      if (!loadedCells.has(y + ',' + x)) cells.push([y, x]);
+  if (!cells.length) return 0;
+  const ys = cells.map(c => c[0]), xs = cells.map(c => c[1]);
+  const s = Math.min(...ys) * CELL, n = (Math.max(...ys) + 1) * CELL, w = Math.min(...xs) * CELL, e = (Math.max(...xs) + 1) * CELL;
+  const d = await overpass(`(${BUMP_Q}(${s},${w},${n},${e}););out skel 5000;`, 20000);
   d.elements.forEach(el => bumpCache.set(el.id, L.latLng(el.lat, el.lon)));
-  return d.elements.length;
+  cells.forEach(([y, x]) => loadedCells.add(y + ',' + x));
+  return cells.length;
 }
-let bumpTimer;
+let bumpTimer, bumpBusy = false;
 map.on('moveend', () => {
   drawBumps();
-  if (!bumpsOn || map.getZoom() < 14) return;
+  if (!bumpsOn || map.getZoom() < 15 || bumpBusy) return;
   clearTimeout(bumpTimer);
-  bumpTimer = setTimeout(() => loadBumps(map.getBounds()).then(drawBumps).catch(() => {}), 600);
+  bumpTimer = setTimeout(() => {
+    bumpBusy = true;
+    work('Loading speed breakers…', () => loadBumps(map.getBounds())).then(drawBumps).catch(() => {}).finally(() => (bumpBusy = false));
+  }, 700);
 });
 function setBumpsBtn() { $('#bumpsBtn').classList.toggle('on', bumpsOn); }
 setBumpsBtn();
 $('#bumpsBtn').onclick = () => {
   bumpsOn = !bumpsOn; store.set('bumpsOn', bumpsOn); setBumpsBtn(); map.fire('moveend');
-  toast(bumpsOn ? (map.getZoom() < 14 ? 'Speed breakers on. Zoom in to see them.' : 'Speed breakers on') : 'Speed breakers hidden');
+  toast(bumpsOn ? (map.getZoom() < 15 ? 'Speed breakers on. Zoom in on a road to see them (orange dots).' : 'Speed breakers on (orange dots)') : 'Speed breakers hidden', 3500);
 };
 function addMyBump(ll) {
   const b = myBumps(); b.push({ lat: +ll.lat.toFixed(6), lng: +ll.lng.toFixed(6) }); store.set('bumps', b);
@@ -310,23 +368,29 @@ window.removeMyBump = (lat, lng) => { store.set('bumps', myBumps().filter(b => !
 
 /* ---------- boundaries ---------- */
 // Nominatim reverse at different zoom levels returns the state, district and village/ward polygons.
-const LEVELS = [['State', 5, '#7c3aed'], ['District', 8, '#2563eb'], ['Taluk / city', 10, '#0891b2'], ['Village / ward', 14, '#dc2626']];
+// Coarser levels are simplified more so the state outline stays small and quick to download.
+const LEVELS = [['State', 5, '#7c3aed', 0.01], ['District', 8, '#2563eb', 0.003], ['Taluk / city', 10, '#0891b2', 0.001], ['Village / ward', 14, '#dc2626', 0.0001]];
 async function showBoundary(ll) {
   ll = ll || map.getCenter();
   boundaryLayer.clearLayers(); $('#boundaryBtn').classList.add('on');
-  showSheet('<h2>⬚ Boundaries here</h2><p class="muted">Looking up…</p>');
+  const title = '<h2>⬚ Boundaries here</h2>';
+  showSheet(title + '<p class="muted"><span class="spin"></span>Looking up state, district, taluk and village…</p>');
+  const res = await work('Loading boundaries…', () => Promise.allSettled(LEVELS.map(([, z, , th], i) =>
+    new Promise(r => setTimeout(r, i * 250)).then(() =>
+      getJSON(`${NOMINATIM}/reverse?format=jsonv2&lat=${ll.lat}&lon=${ll.lng}&zoom=${z}&polygon_geojson=1&polygon_threshold=${th}`, {}, 15000)))));
   const rows = []; const seen = new Set();
-  for (const [label, z, color] of LEVELS) {
-    try {
-      const r = await getJSON(`${NOMINATIM}/reverse?format=jsonv2&lat=${ll.lat}&lon=${ll.lng}&zoom=${z}&polygon_geojson=1&polygon_threshold=0.0003`);
-      if (!r.geojson || seen.has(r.osm_id) || !/Polygon/.test(r.geojson.type)) continue;
-      seen.add(r.osm_id);
-      const lyr = L.geoJSON(r.geojson, { style: { color, weight: z > 10 ? 3 : 2, fillOpacity: z > 10 ? .08 : 0, dashArray: z < 8 ? '6 4' : null } }).addTo(boundaryLayer);
-      const area = geoArea(r.geojson);
-      rows.push({ label, color, name: r.name || r.display_name.split(',')[0], area, lyr });
-    } catch { /* skip level */ }
+  res.forEach((x, i) => {
+    const [label, z, color] = LEVELS[i]; const r = x.value;
+    if (!r || !r.geojson || seen.has(r.osm_id) || !/Polygon/.test(r.geojson.type)) return;
+    seen.add(r.osm_id);
+    const lyr = L.geoJSON(r.geojson, { style: { color, weight: z > 10 ? 3 : 2, fillOpacity: z > 10 ? .08 : 0, dashArray: z < 8 ? '6 4' : null }, interactive: false }).addTo(boundaryLayer);
+    rows.push({ label, color, name: r.name || r.display_name.split(',')[0], area: geoArea(r.geojson), lyr });
+  });
+  if (!rows.length) {
+    const failed = res.every(x => x.status === 'rejected');
+    showSheet(title + errBox(failed ? (navigator.onLine ? 'The boundary service is slow right now.' : 'You are offline.') : 'No boundary is mapped here.', 'retryBnd'));
+    $('#retryBnd').onclick = () => showBoundary(ll); return;
   }
-  if (!rows.length) { showSheet('<h2>⬚ Boundaries here</h2><p class="warn">No boundary found here, or the service is busy.</p>'); return; }
   showSheet(`<h2>⬚ Boundaries here</h2><ul class="list" id="bndList"></ul>
     <p class="muted">From OpenStreetMap. Good for orientation, not a legal survey record. For land plot boundaries use your state's Bhunaksha or land records site.</p>
     <div class="row"><button id="clearBnd">Clear</button></div>`);
@@ -395,11 +459,11 @@ function nearLine(p, coords, tol) { // is point p within tol metres of the polyl
 async function directions(dest, mode) {
   let from = me;
   if (!from) { try { from = await locate(false); } catch { toast('Need your location for directions'); return; } }
-  showSheet(`<h2>➜ ${esc(dest.name)}</h2><p class="muted">Finding the best route…</p>`);
+  showSheet(`<h2>➜ ${esc(dest.name)}</h2><p class="muted"><span class="spin"></span>Finding the best route…</p>`);
   let d;
   try {
-    d = await getJSON(`https://routing.openstreetmap.de/${ROUTER[mode]}/route/v1/driving/${from.lng},${from.lat};${dest.lng},${dest.lat}?overview=full&geometries=geojson&steps=true&alternatives=true`);
-  } catch { showSheet(`<h2>➜ ${esc(dest.name)}</h2><p class="warn">The route service is busy. Try again in a minute.</p>`); return; }
+    d = await work('Finding the best route…', () => getJSON(`https://routing.openstreetmap.de/${ROUTER[mode]}/route/v1/driving/${from.lng},${from.lat};${dest.lng},${dest.lat}?overview=full&geometries=geojson&steps=true&alternatives=true`, {}, 20000));
+  } catch { showSheet(`<h2>➜ ${esc(dest.name)}</h2>` + errBox(navigator.onLine ? 'The route service is slow right now.' : 'You are offline.', 'retryRoute')); $('#retryRoute').onclick = () => directions(dest, mode); return; }
   if (!d.routes?.length) { showSheet(`<h2>➜ ${esc(dest.name)}</h2><p class="warn">No route found.</p>`); return; }
   // Count speed breakers on each route (driving and riding only, routes under ~150 km).
   const routes = d.routes;
@@ -407,7 +471,7 @@ async function directions(dest, mode) {
     try {
       const b = L.geoJSON(routes[0].geometry).getBounds().pad(0.05);
       routes.slice(1).forEach(r => b.extend(L.geoJSON(r.geometry).getBounds()));
-      await loadBumps(b);
+      await work('Counting speed breakers on the route…', () => Promise.race([loadBumps(b), new Promise((_, j) => setTimeout(j, 12000))]));
       const all = [...bumpCache.values(), ...myBumps().map(x => L.latLng(x.lat, x.lng))];
       routes.forEach(r => { r.bumps = all.filter(p => b.contains(p) && nearLine(p, r.geometry.coordinates, 18)); });
     } catch { /* bumps unknown */ }
@@ -446,6 +510,7 @@ async function startDrive(r) {
   document.body.classList.add('driving'); $('#drivebar').hidden = false;
   if (!bumpsOn) { bumpsOn = true; setBumpsBtn(); }
   say('Drive mode on. I will warn you before speed breakers.');
+  $('#nextBump').textContent = 'Waiting for GPS…';
   try { wakeLock = await navigator.wakeLock?.request('screen'); } catch { /* optional */ }
   watchId = navigator.geolocation.watchPosition(onDrive, () => toast('Waiting for GPS…'), { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 });
 }
@@ -466,7 +531,7 @@ function onDrive(pos) {
   if (!lastPos || dist(lastPos.ll, me) > 8) lastPos = { ll: me, t: pos.timestamp };
   map.setView(me, Math.max(map.getZoom(), 16), { animate: true });
   // Refresh bumps around us every ~1.5 km.
-  if (!lastFetch || dist(lastFetch, me) > 1500) { lastFetch = me; loadBumps(me.toBounds(5000)).then(drawBumps).catch(() => {}); }
+  if (!lastFetch || dist(lastFetch, me) > 1500) { lastFetch = me; work('Loading speed breakers nearby…', () => loadBumps(me.toBounds(5000))).then(drawBumps).catch(() => { lastFetch = null; toast('Could not load speed breakers. Retrying…', 3000, true); }); }
   const look = Math.max(150, Math.min(400, spd * 8)); // warn earlier at higher speed
   let next = null;
   [...bumpCache.entries(), ...myBumps().map(b => ['m' + b.lat + ',' + b.lng, L.latLng(b.lat, b.lng)])].forEach(([id, ll]) => {
