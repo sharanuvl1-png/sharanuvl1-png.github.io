@@ -16,19 +16,40 @@ const store = {
 /* ---------- map and layers ---------- */
 const map = L.map('map', { zoomControl: false, preferCanvas: true, maxBounds: [[-5, 55], [45, 110]], worldCopyJump: false })
   .fitBounds(INDIA);
+// Street maps are OpenFreeMap vector maps (OpenStreetMap data, no key, no usage limits), drawn sharp at any zoom
+// with MapLibre. If the phone can't draw them (no WebGL) or the server fails, we fall back to OSM's own tiles.
+const OFM = 'https://tiles.openfreemap.org/styles/';
+const OSM_ATTR = '© OpenStreetMap contributors';
+const hasGL = (() => { try { const c = document.createElement('canvas'); return !!(window.maplibregl && L.maplibreGL && (c.getContext('webgl2') || c.getContext('webgl'))); } catch { return false; } })();
+const osmTiles = () => L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: OSM_ATTR });
+function vector(style) {
+  if (!hasGL) return osmTiles();
+  const lyr = L.maplibreGL({ style: OFM + style, attribution: '<a href="https://openfreemap.org" target="_blank">OpenFreeMap</a> © OpenMapTiles ' + OSM_ATTR });
+  lyr.on('add', () => {
+    const gl = lyr.getMaplibreMap?.(); if (!gl || gl.__raasta) return; gl.__raasta = true;
+    let ok = false; gl.once('load', () => (ok = true));
+    gl.on('error', e => { if (!ok && !vector.failed) { vector.failed = true; useFallback(); } });
+    setTimeout(() => { if (!ok && !gl.loaded() && !vector.failed) { vector.failed = true; useFallback(); } }, 12000);
+  });
+  return lyr;
+}
+function useFallback() {
+  if (!['Street', 'Hills', 'Night'].includes(layerName)) return;
+  toast('Switched to the backup map', 3000);
+  map.removeLayer(LAYERS[layerName]); LAYERS[layerName] = layerName === 'Hills' ? L.layerGroup([osmTiles(), hillshade()]) : osmTiles(); LAYERS[layerName].addTo(map);
+}
+map.createPane('hill').style.zIndex = 250;
+const hillshade = () => L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Elevation/World_Hillshade/MapServer/tile/{z}/{y}/{x}', { pane: 'hill', maxZoom: 20, maxNativeZoom: 16, opacity: .3, className: 'hillshade', attribution: 'Hillshade © Esri' });
 const LAYERS = {
-  // CARTO's CDN serves OpenStreetMap data much faster in India than the volunteer OSM tile servers.
-  Street: L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', { maxZoom: 20, subdomains: 'abcd', attribution: '© OpenStreetMap contributors © CARTO' }),
-  OSM: L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap contributors' }),
+  Street: vector('liberty'),
+  Hills: L.layerGroup([vector('liberty'), hillshade()]),
   Satellite: L.layerGroup([
     L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, attribution: 'Imagery © Esri' }),
     L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19 })
   ]),
-  Hills: L.layerGroup([
-    L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', { maxZoom: 20, subdomains: 'abcd', attribution: '© OpenStreetMap contributors © CARTO' }),
-    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Elevation/World_Hillshade/MapServer/tile/{z}/{y}/{x}', { maxZoom: 16, maxNativeZoom: 16, opacity: .35, className: 'hillshade', attribution: 'Hillshade © Esri' })
-  ]),
-  Terrain: L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', { maxZoom: 17, attribution: '© OpenStreetMap, SRTM | © OpenTopoMap' })
+  Night: vector('dark'),
+  Terrain: L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', { maxZoom: 17, attribution: '© OpenStreetMap, SRTM | © OpenTopoMap' }),
+  OSM: osmTiles()
 };
 let layerName = store.get('layer', 'Street');
 if (!LAYERS[layerName]) layerName = 'Street';
@@ -858,7 +879,7 @@ function showGuide() {
     <li><span>📍</span><div><b>Me</b><br>Jump to where you are.</div></li>
     <li><span>🚧</span><div><b>Bumps</b><br>Show speed breakers as orange dots (zoom in on a road). Red dots are ones you marked.</div></li>
     <li><span>🚦</span><div><b>Traffic</b><br>Live traffic from TomTom. Needs your free key the first time.</div></li>
-    <li><span>🗾</span><div><b>Borders</b><br>Outline the state, district, taluk and village where the map is centred, with area.</div></li>
+    <li><span><svg class="ind" viewBox="0 0 32 31" aria-hidden="true"><path d="M1.2,13.3 L3.2,16.1 L5.8,18.0 L6.5,21.2 L7.9,24.2 L9.3,27.5 L10.5,28.9 L11.2,28.1 L12.9,26.7 L13.3,23.7 L13.1,21.1 L15.3,20.4 L17.9,17.7 L19.9,16.2 L21.2,15.3 L22.0,15.0 L21.6,10.7 L25.0,10.2 L27.6,9.4 L30.3,8.8 L29.1,7.6 L24.6,9.2 L21.8,9.7 L21.1,10.2 L18.8,10.4 L13.9,8.4 L12.1,6.1 L11.8,4.5 L12.8,1.5 L10.8,1.5 L7.4,2.2 L6.9,3.3 L7.6,5.0 L8.4,6.7 L6.4,8.0 L4.0,9.1 L2.5,10.3 L3.6,12.0 Z" fill="#e7f5ef" stroke="#0f766e" stroke-width="1.6" stroke-dasharray="2.4 1.4" stroke-linejoin="round"/></svg></span><div><b>Borders</b><br>Outline the state, district, taluk and village where the map is centred, with area.</div></li>
     <li><span>🛰️</span><div><b>Map type</b><br>Street, Hills (street map with mountains shaded), satellite or terrain.</div></li>
     <li><span>📷</span><div><b>Dashcam</b> (in drive mode)<br>Mount the phone facing the road. It spots cars, trucks, buses and bikes, and warns when one is coming towards you or getting closer. At night it warns about headlights ahead. It can't see round a bend.</div></li>
     <li><span>👂</span><div><b>Horn listener</b> (in drive mode, experiment)<br>Warns when it hears a horn nearby, which on ghat roads often means a vehicle at the next bend. It can't tell which direction.</div></li>
