@@ -111,12 +111,15 @@ async function getJSON(url, opts = {}, ms = 15000) {
 }
 // Ask both Overpass servers at once and use whichever answers first.
 async function overpass(q, ms = 20000) {
-  const ac = new AbortController();
   const body = 'data=' + encodeURIComponent(`[out:json][timeout:${Math.round(ms / 1000)}];` + q);
-  try {
-    return await Promise.any(OVERPASS.map(ep => getJSON(ep, { method: 'POST', body, signal: ac.signal, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }, ms)));
-  } catch (e) { throw e.errors?.[0] || e; }
-  finally { ac.abort(); }
+  const race = async () => {
+    const ac = new AbortController();
+    try { return await Promise.any(OVERPASS.map(ep => getJSON(ep, { method: 'POST', body, signal: ac.signal, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }, ms))); }
+    catch (e) { throw e.errors?.[0] || e; }
+    finally { ac.abort(); }
+  };
+  try { return await race(); }
+  catch { await new Promise(r => setTimeout(r, 2000)); return race(); } // servers often say "busy, retry shortly"
 }
 const errBox = (msg, retryId) => `<p class="warn">${msg}</p>${retryId ? `<button class="retry primary" id="${retryId}">↻ Try again</button>` : ''}`;
 const sheet = $('#sheet');
@@ -294,6 +297,18 @@ const CATS = {
   temple: ['🛕', 'nw["amenity"="place_of_worship"]'],
   parking: ['🅿️', 'nw["amenity"="parking"]']
 };
+// Second source for nearest places when Overpass is overloaded: Nominatim's amenity search in a box around you.
+const NOMI_AMENITY = { hospital: 'hospital', fuel: 'fuel', atm: 'atm', pharmacy: 'pharmacy', ev: 'charging_station', toilets: 'toilets', food: 'restaurant', topfood: 'restaurant', police: 'police', bus: 'bus_station', rail: 'station', temple: 'temple', parking: 'parking' };
+async function nominatimNearby(cat, c, radius) {
+  const dLat = radius / 111000, dLng = radius / (111000 * Math.cos(c.lat * Math.PI / 180));
+  const vb = [c.lng - dLng, c.lat + dLat, c.lng + dLng, c.lat - dLat].map(v => v.toFixed(5)).join(',');
+  const d = await getJSON(`${NOMINATIM}/search?format=jsonv2&amenity=${NOMI_AMENITY[cat]}&viewbox=${vb}&bounded=1&limit=40&extratags=1&addressdetails=1`, {}, 12000);
+  return d.map(r => {
+    const a = r.address || {}, x = r.extratags || {};
+    const tags = { ...x, 'addr:street': a.road, 'addr:suburb': a.suburb || a.neighbourhood, 'addr:city': a.city || a.town || a.village, 'addr:postcode': a.postcode };
+    return { lat: +r.lat, lng: +r.lon, tags, name: r.name || x.brand || catLabel(cat) };
+  });
+}
 const catLabel = k => k === 'topfood' ? 'Restaurants' : document.querySelector(`#chips [data-cat="${k}"]`).textContent.replace(/^\S+\s/, '');
 document.querySelectorAll('#chips button').forEach(b => (b.onclick = () => nearest(b.dataset.cat)));
 
@@ -309,15 +324,16 @@ async function nearest(cat) {
   const t0 = Date.now();
   for (const radius of [3000, 12000]) {
     const parts = sel.split(';').map(s => `${s}(around:${radius},${c.lat},${c.lng});`).join('');
-    try {
-      const d = await work(`Finding ${catLabel(cat).toLowerCase()} within ${radius / 1000} km…`, () => overpass(`(${parts});out center tags 80;`, 15000));
-      found = d.elements.map(e => ({
-        lat: e.lat ?? e.center?.lat, lng: e.lon ?? e.center?.lon, tags: e.tags || {},
-        name: e.tags?.name || e.tags?.brand || e.tags?.operator || catLabel(cat)
-      })).filter(p => p.lat != null);
-    } catch {
-      showSheet(title + errBox(navigator.onLine ? 'The places service is slow right now.' : 'You are offline.', 'retryNear'));
-      $('#retryNear').onclick = () => nearest(cat); return;
+    // Overpass has the richest data but is often busy; if it hasn't answered in 4 s, Nominatim races it.
+    const fromOverpass = overpass(`(${parts});out center tags 80;`, 12000).then(d => d.elements.map(e => ({
+      lat: e.lat ?? e.center?.lat, lng: e.lon ?? e.center?.lon, tags: e.tags || {},
+      name: e.tags?.name || e.tags?.brand || e.tags?.operator || catLabel(cat)
+    })).filter(p => p.lat != null));
+    const fromNominatim = new Promise(r => setTimeout(r, 4000)).then(() => nominatimNearby(cat, c, radius)).then(l => { if (!l.length) throw new Error('empty'); return l; });
+    try { found = await work(`Finding ${catLabel(cat).toLowerCase()} within ${radius / 1000} km…`, () => Promise.any([fromOverpass, fromNominatim])); }
+    catch (e) {
+      if (e.errors?.every(x => x.message === 'empty')) found = [];
+      else { showSheet(title + errBox(navigator.onLine ? 'The places services are busy right now.' : 'You are offline.', 'retryNear')); $('#retryNear').onclick = () => nearest(cat); return; }
     }
     if (found.length >= 3) break;
     showSheet(`${title}<p class="muted"><span class="spin"></span>Only ${found.length} close by. Looking further…</p>`);
@@ -542,10 +558,10 @@ function sampleLine(coords, n) { const k = Math.max(1, Math.ceil(coords.length /
 // Speed breakers and toll plazas along each route, from OpenStreetMap.
 async function routeHazards(routes) {
   const parts = routes.map(r => {
-    const line = sampleLine(r.coords, 220).map(c => `${c[1].toFixed(5)},${c[0].toFixed(5)}`).join(',');
+    const line = sampleLine(r.coords, 140).map(c => `${c[1].toFixed(5)},${c[0].toFixed(5)}`).join(',');
     return `node["traffic_calming"~"^(bump|hump|table|cushion|rumble_strip|dip|yes)$"](around:40,${line});node["barrier"="toll_booth"](around:80,${line});way["barrier"="toll_booth"](around:80,${line});`;
   }).join('');
-  const d = await overpass(`(${parts});out center tags 3000;`, 25000);
+  const d = await overpass(`(${parts});out center tags 3000;`, 18000);
   const els = d.elements.map(e => ({ ll: L.latLng(e.lat ?? e.center.lat, e.lon ?? e.center.lon), toll: e.tags?.barrier === 'toll_booth', name: e.tags?.name, id: e.id }));
   els.filter(e => !e.toll).forEach(e => bumpCache.set(e.id, e.ll));
   const mine = myBumps().map(x => L.latLng(x.lat, x.lng));
@@ -616,6 +632,15 @@ const curveSay = c => c.kind === 'hairpin'
   : `Sharp ${c.dir} curve ahead. Slow down, keep left, sound your horn.`;
 function cumulative(coords) { const c = [0]; for (let i = 1; i < coords.length; i++) c.push(c[i - 1] + dist(L.latLng(coords[i - 1][1], coords[i - 1][0]), L.latLng(coords[i][1], coords[i][0]))); return c; }
 
+// With the user's TomTom key, ask TomTom for the travel time with today's live traffic.
+async function liveETA(from, dest, mode, routes) {
+  try {
+    const d = await work('Checking live traffic…', () => getJSON(`https://api.tomtom.com/routing/1/calculateRoute/${from.lat},${from.lng}:${dest.lat},${dest.lng}/json?key=${encodeURIComponent(trafficKey)}&traffic=true&travelMode=${mode === 'moto' ? 'motorcycle' : 'car'}`, {}, 15000));
+    const s = d.routes?.[0]?.summary; if (!s || route?.routes !== routes) return;
+    routes.live = { time: s.travelTimeInSeconds, delay: s.trafficDelayInSeconds, km: s.lengthInMeters / 1000 };
+    drawRoute(true);
+  } catch { /* no live time */ }
+}
 async function directions(dest, mode = store.get('mode', 'car')) {
   if (mode === 'bike') mode = 'moto';
   store.set('mode', mode);
@@ -634,7 +659,9 @@ async function directions(dest, mode = store.get('mode', 'car')) {
   if (preferNH && mode !== 'foot') routes.forEach((r, i) => { if (r.duration <= fastest * 1.2 && r.nh.pct > routes[pick].nh.pct + 10) pick = i; });
   route = { dest, mode, routes, pick, fastest };
   drawRoute();
-  if (mode !== 'foot') {
+  if (trafficKey && mode !== 'foot') liveETA(from, dest, mode, routes);
+  if (mode !== 'foot' && routes[0].distance > 180000) routes.forEach(r => (r.longTrip = true));
+  else if (mode !== 'foot') {
     try { await work('Checking speed breakers and tolls on the route…', () => routeHazards(routes)); }
     catch { routes.forEach(r => (r.hazardFail = true)); }
     if (route && route.routes === routes) drawRoute(true);
@@ -650,13 +677,14 @@ function drawRoute(keepView) {
   (r.curves || []).forEach(c => L.marker(c.ll, { icon: L.divIcon({ className: 'curve ' + c.kind, html: c.dir === 'left' ? '↶' : '↷', iconSize: [20, 20], iconAnchor: [10, 10] }), interactive: false }).addTo(routeLayer));
   (r.tolls || []).forEach(t => L.marker(t.ll, { icon: L.divIcon({ className: 'pin', html: '🛂', iconSize: [22, 22], iconAnchor: [11, 11] }) }).bindPopup(esc(t.name || 'Toll plaza')).addTo(routeLayer));
   if (!keepView) map.fitBounds(main.getBounds().pad(0.15));
-  const hz = r.hazardFail ? '<p class="muted">Could not check speed breakers and tolls right now.</p>' : '';
-  const loading = mode !== 'foot' && !r.bumps && !r.hazardFail;
+  const hz = r.hazardFail ? '<p class="muted">Could not check speed breakers and tolls right now. Drive mode still warns about speed breakers as you go.</p>' : r.longTrip ? '<p class="muted">Long trip: speed breakers are checked as you drive, a few kilometres ahead.</p>' : '';
+  const loading = mode !== 'foot' && !r.bumps && !r.hazardFail && !r.longTrip;
   const tollLine = r.tolls ? (r.tolls.length ? `<p>🛂 <b>${r.tolls.length} toll plaza${r.tolls.length > 1 ? 's' : ''}</b>: ${r.tolls.map(t => esc(t.name || 'unnamed')).join(', ')}. <span class="muted">Toll amounts aren't in the free map data; FASTag deducts them.</span></p>` : '<p>🛂 No toll plazas mapped on this route.</p>') : (r.hasToll ? '<p>🛂 This route has tolls.</p>' : '');
   showSheet(`<h2>➜ ${esc(dest.name)}</h2>
     <div class="seg">${MODES.map(([k, l]) => `<button data-m="${k}" class="${k === mode ? 'on' : ''}">${l}</button>`).join('')}</div>
-    <div class="stat"><div><b>${fmtTime(r.duration)}</b><small>without traffic</small></div><div><b>${fmtDist(r.distance)}</b><small>distance</small></div>
-    ${mode !== 'foot' ? `<div><b>${r.bumps ? r.bumps.length : loading ? '<span class="spin"></span>' : '?'}</b><small>speed breakers</small></div><div><b>${r.nh.pct}%</b><small>on highways</small></div>` : ''}</div>
+    ${routes.live ? `<p class="live">🚦 <b>${fmtTime(routes.live.time)}</b> with live traffic${routes.live.delay > 120 ? `, ${fmtTime(routes.live.delay)} of delays` : ', little delay from traffic'} <span class="muted">(TomTom, its own best route, ${Math.round(routes.live.km)} km)</span></p>` : ''}
+    <div class="stat"><div><b>${fmtTime(r.duration)}</b><small>estimate, no traffic</small></div><div><b>${fmtDist(r.distance)}</b><small>distance</small></div>
+    ${mode !== 'foot' ? `${r.longTrip ? '' : `<div><b>${r.bumps ? r.bumps.length : loading ? '<span class="spin"></span>' : '?'}</b><small>speed breakers</small></div>`}<div><b>${r.nh.pct}%</b><small>on highways</small></div>` : ''}</div>
     ${r.nh.refs.length ? `<p class="muted">Via ${r.nh.refs.map(esc).join(', ')}</p>` : ''}
     ${r.curves?.length ? `<p>〽️ <b>${r.curves.length} sharp curve${r.curves.length > 1 ? 's' : ''}</b>${r.curves.filter(c => c.kind === 'hairpin').length ? ` (${r.curves.filter(c => c.kind === 'hairpin').length} of them hairpin bends)` : ''}${r.ghats.length ? `. ⛰️ Ghat road: ${r.ghats.map(g => `${fmtDist(g.end - g.start)} with ${g.count} curves, starting after ${fmtDist(g.start)}`).join('; ')}` : ''}. <span class="muted">You'll hear a warning before each one.</span></p>` : ''}
     ${tollLine}${hz}

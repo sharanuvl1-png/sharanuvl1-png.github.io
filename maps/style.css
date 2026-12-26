@@ -137,3 +137,4 @@ body.dashcam #fabs,body.dashcam #curveWarn{display:none}
 #driveInfo b{font-size:24px}
 #dashcam.roadview #dcNote{display:none}
 .ind{width:26px;height:24px;display:block}
+.live{background:#ecfdf5;border:1px solid #a7f3d0;border-radius:12px;padding:8px 10px;margin:6px 0}
