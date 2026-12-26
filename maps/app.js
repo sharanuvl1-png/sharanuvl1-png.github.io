@@ -376,7 +376,33 @@ function drawBumps() {
     .bindPopup('Your speed breaker <button onclick="removeMyBump(' + ll.lat + ',' + ll.lng + ')">Remove</button>').addTo(bumpLayer));
 }
 // Fetch speed breakers for the grid cells covering bounds that aren't loaded yet. Returns how many cells were fetched.
+// Speed breakers and toll plazas for India are stored with the app (maps/data/hz, 1-degree cells, built from
+// OpenStreetMap by a GitHub workflow), so they load fast and offline. Overpass is only the fallback.
+let hzIndex; const hzCells = new Map(); const tollCache = new Map();
+const hzKey = (lat, lng) => `${Math.floor(lat)}_${Math.floor(lng)}`;
+async function hzLoadIndex() {
+  if (hzIndex === undefined) hzIndex = getJSON('data/hz/index.json', {}, 10000).catch(() => null);
+  return hzIndex;
+}
+async function hzCell(key) {
+  if (!hzCells.has(key)) hzCells.set(key, (async () => {
+    const idx = await hzLoadIndex();
+    if (!idx?.cells?.[key]) return { b: [], t: [] };
+    const d = await getJSON(`data/hz/${key}.json`, {}, 15000);
+    d.b.forEach((p, i) => bumpCache.set(key + ':' + i, L.latLng(p[0], p[1])));
+    d.t.forEach((p, i) => tollCache.set(key + ':' + i, { ll: L.latLng(p[0], p[1]), name: p[2] }));
+    return d;
+  })().catch(e => { hzCells.delete(key); throw e; }));
+  return hzCells.get(key);
+}
 async function loadBumps(bounds) {
+  if (await hzLoadIndex()) {
+    const keys = new Set();
+    for (let y = Math.floor(bounds.getSouth()); y <= Math.floor(bounds.getNorth()); y++)
+      for (let x = Math.floor(bounds.getWest()); x <= Math.floor(bounds.getEast()); x++) keys.add(`${y}_${x}`);
+    await Promise.all([...keys].map(hzCell));
+    return keys.size;
+  }
   const cells = [];
   for (let y = Math.floor(bounds.getSouth() / CELL); y <= Math.floor(bounds.getNorth() / CELL); y++)
     for (let x = Math.floor(bounds.getWest() / CELL); x <= Math.floor(bounds.getEast() / CELL); x++)
@@ -557,6 +583,19 @@ function nhShare(r) {
 function sampleLine(coords, n) { const k = Math.max(1, Math.ceil(coords.length / n)); const out = coords.filter((_, i) => i % k === 0); out.push(coords[coords.length - 1]); return out; }
 // Speed breakers and toll plazas along each route, from OpenStreetMap.
 async function routeHazards(routes) {
+  if (await hzLoadIndex()) {
+    const keys = new Set(); routes.forEach(r => r.coords.forEach(c => keys.add(hzKey(c[1], c[0]))));
+    await Promise.all([...keys].map(hzCell));
+    const mine = myBumps().map(x => L.latLng(x.lat, x.lng));
+    const all = [...bumpCache.values(), ...mine], tolls = [...tollCache.values()];
+    routes.forEach(r => {
+      const b = L.latLngBounds(r.coords.map(c => [c[1], c[0]])).pad(0.01);
+      r.bumps = all.filter(p => b.contains(p) && nearLine(p, r.coords, 18));
+      const ts = tolls.filter(t => b.contains(t.ll) && nearLine(t.ll, r.coords, 80));
+      r.tolls = ts.filter((t, i) => !ts.slice(0, i).some(o => dist(o.ll, t.ll) < 600));
+    });
+    return;
+  }
   const parts = routes.map(r => {
     const line = sampleLine(r.coords, 140).map(c => `${c[1].toFixed(5)},${c[0].toFixed(5)}`).join(',');
     return `node["traffic_calming"~"^(bump|hump|table|cushion|rumble_strip|dip|yes)$"](around:40,${line});node["barrier"="toll_booth"](around:80,${line});way["barrier"="toll_booth"](around:80,${line});`;
@@ -650,8 +689,16 @@ async function directions(dest, mode = store.get('mode', 'car')) {
   if (!from) { try { from = await locate(false); } catch { showSheet(title + errBox('Directions need your location. Turn on location and try again.', 'retryRoute')); $('#retryRoute').onclick = () => directions(dest, mode); return; } }
   showSheet(`${title}<p class="muted"><span class="spin"></span>Finding the best ${mode === 'moto' ? 'bike' : mode === 'foot' ? 'walking' : 'car'} route…</p>`);
   let routes;
+  const osrmCar = mode === 'foot' ? null : getJSON(`https://routing.openstreetmap.de/routed-car/route/v1/driving/${from.lng},${from.lat};${dest.lng},${dest.lat}?overview=false`, {}, 12000).catch(() => null);
   try { routes = await work('Finding the best route…', () => fetchRoutes(from, dest, mode)); }
   catch { showSheet(title + errBox(navigator.onLine ? 'The route service is slow right now.' : 'You are offline.', 'retryRoute')); $('#retryRoute').onclick = () => directions(dest, mode); return; }
+  // Travel time: on Indian roads Valhalla tends to run long and OSRM short, so the estimate is the
+  // average of the two engines for the same trip, applied to every route option.
+  const o = await osrmCar;
+  if (routes[0].src === 'valhalla' && o?.routes?.[0]) {
+    const v = Math.min(...routes.map(r => r.duration)), f = Math.min(1.2, Math.max(0.6, (v + o.routes[0].duration) / 2 / v));
+    routes.forEach(r => { r.duration *= f; r.blended = true; });
+  }
   routes.forEach(r => { r.nh = nhShare(r); if (mode !== 'foot') findCurves(r); });
   // Pick: fastest, or with "prefer National Highways" the route with most NH that's at most 20% slower.
   const fastest = Math.min(...routes.map(r => r.duration));
@@ -660,7 +707,7 @@ async function directions(dest, mode = store.get('mode', 'car')) {
   route = { dest, mode, routes, pick, fastest };
   drawRoute();
   if (trafficKey && mode !== 'foot') liveETA(from, dest, mode, routes);
-  if (mode !== 'foot' && routes[0].distance > 180000) routes.forEach(r => (r.longTrip = true));
+  if (mode !== 'foot' && routes[0].distance > 180000 && !(await hzLoadIndex())) routes.forEach(r => (r.longTrip = true));
   else if (mode !== 'foot') {
     try { await work('Checking speed breakers and tolls on the route…', () => routeHazards(routes)); }
     catch { routes.forEach(r => (r.hazardFail = true)); }
@@ -683,7 +730,7 @@ function drawRoute(keepView) {
   showSheet(`<h2>➜ ${esc(dest.name)}</h2>
     <div class="seg">${MODES.map(([k, l]) => `<button data-m="${k}" class="${k === mode ? 'on' : ''}">${l}</button>`).join('')}</div>
     ${routes.live ? `<p class="live">🚦 <b>${fmtTime(routes.live.time)}</b> with live traffic${routes.live.delay > 120 ? `, ${fmtTime(routes.live.delay)} of delays` : ', little delay from traffic'} <span class="muted">(TomTom, its own best route, ${Math.round(routes.live.km)} km)</span></p>` : ''}
-    <div class="stat"><div><b>${fmtTime(r.duration)}</b><small>estimate, no traffic</small></div><div><b>${fmtDist(r.distance)}</b><small>distance</small></div>
+    <div class="stat"><div><b>${fmtTime(r.duration)}</b><small>${r.blended ? 'estimate from 2 route engines, ' : 'estimate, '}no traffic</small></div><div><b>${fmtDist(r.distance)}</b><small>distance</small></div>
     ${mode !== 'foot' ? `${r.longTrip ? '' : `<div><b>${r.bumps ? r.bumps.length : loading ? '<span class="spin"></span>' : '?'}</b><small>speed breakers</small></div>`}<div><b>${r.nh.pct}%</b><small>on highways</small></div>` : ''}</div>
     ${r.nh.refs.length ? `<p class="muted">Via ${r.nh.refs.map(esc).join(', ')}</p>` : ''}
     ${r.curves?.length ? `<p>〽️ <b>${r.curves.length} sharp curve${r.curves.length > 1 ? 's' : ''}</b>${r.curves.filter(c => c.kind === 'hairpin').length ? ` (${r.curves.filter(c => c.kind === 'hairpin').length} of them hairpin bends)` : ''}${r.ghats.length ? `. ⛰️ Ghat road: ${r.ghats.map(g => `${fmtDist(g.end - g.start)} with ${g.count} curves, starting after ${fmtDist(g.start)}`).join('; ')}` : ''}. <span class="muted">You'll hear a warning before each one.</span></p>` : ''}
@@ -701,6 +748,7 @@ function drawRoute(keepView) {
 }
 
 /* ---------- drive mode: turn-by-turn and speed breaker alerts ---------- */
+let bumpDataOK = null;
 let watchId = null, lastPos = null, heading = null, warned = new Set(), lastFetch = null, wakeLock = null;
 let nav = null; // { dest, mode, r, cum, stepCum, step, said:Set, off, rerouting }
 function setupNav(rt) {
@@ -721,7 +769,7 @@ async function startDrive(rt) {
 }
 function stopDrive() {
   if (watchId != null) navigator.geolocation.clearWatch(watchId);
-  watchId = null; lastPos = null; heading = null; warned.clear(); nav = null;
+  watchId = null; lastPos = null; heading = null; warned.clear(); nav = null; bumpDataOK = null;
   document.body.classList.remove('driving'); $('#drivebar').hidden = true; $('#navbar').hidden = true; $('#curveWarn').hidden = true; $('#drivebar').classList.remove('alert');
   wakeLock?.release?.(); wakeLock = null; speechSynthesis?.cancel(); fitFabs();
 }
@@ -799,7 +847,7 @@ function onDrive(pos) {
   }
 
   // Speed breakers ahead
-  if (!lastFetch || dist(lastFetch, me) > 1500) { lastFetch = me; work('Loading speed breakers nearby…', () => loadBumps(me.toBounds(5000))).then(drawBumps).catch(() => { lastFetch = null; }); }
+  if (!lastFetch || dist(lastFetch, me) > 1500) { lastFetch = me; work('Loading speed breakers nearby…', () => loadBumps(me.toBounds(5000))).then(() => { bumpDataOK = true; drawBumps(); }).catch(() => { lastFetch = null; bumpDataOK = false; }); }
   const look = Math.max(150, Math.min(400, spd * 8));
   let next = null;
   [...bumpCache.entries(), ...myBumps().map(b => ['m' + b.lat + ',' + b.lng, L.latLng(b.lat, b.lng)])].forEach(([id, ll]) => {
@@ -813,7 +861,8 @@ function onDrive(pos) {
   if (next) {
     $('#nextBump').textContent = `Speed breaker in ${fmtDist(next.dd)}`; bar.classList.add('alert');
     if (!warned.has(next.id)) { warned.add(next.id); say(`Speed breaker in ${Math.round(next.dd / 10) * 10} metres`); navigator.vibrate?.([200, 100, 200]); }
-  } else { $('#nextBump').textContent = 'No speed breaker ahead'; bar.classList.remove('alert'); }
+  } else if (bumpDataOK === false) { $('#nextBump').textContent = '⚠️ Speed breaker data didn\'t load: no bump warnings right now'; bar.classList.remove('alert'); if (!warned.has('nodata')) { warned.add('nodata'); say('Speed breaker data did not load. I can\'t warn you about bumps right now.'); } }
+  else { $('#nextBump').textContent = bumpDataOK ? 'No mapped speed breaker ahead' : 'Loading speed breakers…'; bar.classList.remove('alert'); if (bumpDataOK) warned.delete('nodata'); }
 }
 
 /* ---------- live traffic (TomTom, needs the user's own free key) ---------- */
