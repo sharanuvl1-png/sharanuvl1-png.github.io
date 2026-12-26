@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="referrer" content="strict-origin-when-cross-origin">
-<meta name="theme-color" content="#0f766e">
+<meta name="theme-color" content="#0b3b36">
 <title>Raasta Maps</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
@@ -14,57 +14,77 @@
 </head>
 <body>
 <div id="map" aria-label="Map"></div>
+<div id="busy" hidden><i></i></div>
 
 <header id="top">
   <form id="searchForm" autocomplete="off">
-    <input id="q" type="search" placeholder="Search places in India" aria-label="Search">
+    <span class="brand" aria-hidden="true">र</span>
+    <input id="q" type="search" placeholder="Where to? Search India" aria-label="Search">
     <button type="button" id="micBtn" class="icon" title="Search by voice" aria-label="Search by voice">🎤</button>
   </form>
   <ul id="results" hidden></ul>
-  <div id="chips" role="toolbar" aria-label="Nearby">
-    <button data-cat="hospital">🏥 Hospital</button>
+  <div id="chips" role="toolbar" aria-label="Find nearest">
+    <button data-cat="topfood">⭐ Good food</button>
     <button data-cat="fuel">⛽ Petrol</button>
+    <button data-cat="hospital">🏥 Hospital</button>
     <button data-cat="atm">🏧 ATM</button>
-    <button data-cat="pharmacy">💊 Pharmacy</button>
     <button data-cat="ev">🔌 EV charging</button>
     <button data-cat="toilets">🚻 Toilets</button>
-    <button data-cat="food">🍛 Food</button>
+    <button data-cat="pharmacy">💊 Pharmacy</button>
+    <button data-cat="food">🍛 Any food</button>
     <button data-cat="police">🚓 Police</button>
+    <button data-cat="parking">🅿️ Parking</button>
     <button data-cat="bus">🚌 Bus stop</button>
     <button data-cat="rail">🚉 Railway</button>
     <button data-cat="temple">🛕 Temple</button>
-    <button data-cat="parking">🅿️ Parking</button>
   </div>
 </header>
 
-<div id="fabs">
-  <button id="layersBtn" class="fab" title="Map type" aria-label="Map type">🗺️</button>
-  <button id="bumpsBtn" class="fab" title="Show speed breakers" aria-label="Show speed breakers">〰️</button>
-  <button id="boundaryBtn" class="fab" title="Show boundary" aria-label="Show boundary">⬚</button>
-  <button id="locBtn" class="fab" title="My location" aria-label="My location">◎</button>
-</div>
-
-<div id="busy" hidden><i></i></div>
 <div id="status" role="status" aria-live="polite" hidden></div>
 <div id="toast" role="status" aria-live="polite" hidden></div>
 
+<nav id="fabs" aria-label="Map tools">
+  <button id="locBtn" class="fab"><span>📍</span><small>Me</small></button>
+  <button id="bumpsBtn" class="fab"><span>🚧</span><small>Bumps</small></button>
+  <button id="trafficBtn" class="fab"><span>🚦</span><small>Traffic</small></button>
+  <button id="boundaryBtn" class="fab"><span>🗾</span><small>Borders</small></button>
+  <button id="layersBtn" class="fab"><span>🛰️</span><small>Map type</small></button>
+</nav>
+
 <section id="sheet" aria-live="polite">
-  <div class="grip"></div>
+  <div class="grip" title="Show more or less"></div>
   <div id="sheetBody">
-    <h2>Raasta Maps</h2>
-    <p class="muted">Free map for India. Search a place, tap a chip for the nearest hospital, petrol pump or ATM, or long-press the map to pick a spot.</p>
-    <div class="row">
-      <button id="driveBtn" class="primary">🚗 Start drive mode</button>
-      <button id="savedBtn">⭐ Saved</button>
-      <button id="aboutBtn">ⓘ About</button>
+    <h2>Namaste! Where are we going?</h2>
+    <p class="muted">Search above, or tap a button for the nearest petrol pump, hospital or good food. Long-press anywhere on the map to pick a spot.</p>
+    <div class="tiles">
+      <button id="driveBtn" class="tile primary"><span>🚗</span>Drive mode<small>bump alerts</small></button>
+      <button id="musicBtn" class="tile"><span>🎵</span>Music<small>YouTube</small></button>
+      <button id="savedBtn" class="tile"><span>⭐</span>Saved<small>places</small></button>
+      <button id="helpBtn" class="tile"><span>❔</span>Guide<small>what's what</small></button>
     </div>
   </div>
 </section>
 
+<div id="navbar" hidden>
+  <div id="navArrow">⬆</div>
+  <div class="nv"><b id="navDist"></b><span id="navText"></span><small id="navLeft"></small></div>
+</div>
 <div id="drivebar" hidden>
-  <div id="driveInfo"><b id="speed">0</b><small>km/h</small><span id="nextBump">Watching for speed breakers…</span></div>
-  <button id="reportBtn" title="Mark a speed breaker here">＋ Bump here</button>
+  <div id="driveInfo"><b id="speed">0</b><small>km/h</small><span id="nextBump">Waiting for GPS…</span></div>
+  <button id="driveMusic" title="Music">🎵</button>
+  <button id="reportBtn" title="Mark a speed breaker here">＋ Bump</button>
   <button id="stopDrive">Stop</button>
+</div>
+
+<div id="player" hidden>
+  <div id="ytFrame"></div>
+  <div class="pc">
+    <span id="ytTitle">Music</span>
+    <button id="ytPrev" aria-label="Previous">⏮</button>
+    <button id="ytPlay" aria-label="Play or pause">⏯</button>
+    <button id="ytNext" aria-label="Next">⏭</button>
+    <button id="ytClose" aria-label="Close player">✕</button>
+  </div>
 </div>
 
 <script src="vendor/leaflet.js"></script>
