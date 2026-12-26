@@ -8,15 +8,17 @@ concurrency: raasta-hazards
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 330
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Download from OpenStreetMap (about an hour)
+      - name: Download from OpenStreetMap (a few hours)
+        timeout-minutes: 300
         run: python3 maps/tools/build_hazards.py
       - name: Commit the data
+        if: always()
         run: |
           git config user.name "raasta-data-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

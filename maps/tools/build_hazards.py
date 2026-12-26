@@ -36,6 +36,10 @@ def query(q):
             time.sleep(10 + attempt * 10)
     raise RuntimeError('all servers failed')
 
+def write_index(index, failed):
+    with open(os.path.join(OUT, 'index.json'), 'w') as f:
+        json.dump({'built': time.strftime('%Y-%m-%d'), 'cells': index, 'failed': failed}, f, separators=(',', ':'))
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     only = sys.argv[1:]  # optional "lat_lon" cells for a quick test
@@ -61,10 +65,9 @@ def main():
             index[f'{lat}_{lon}'] = [len(b), len(t)]
         elif os.path.exists(path): os.remove(path)
         print(f'{n + 1}/{len(cells)} {lat}_{lon}: {len(b)} bumps, {len(t)} tolls', flush=True)
+        if not only: write_index(index, failed)  # after every cell, so a run cut short still leaves usable data
         time.sleep(2)
-    if not only:
-        with open(os.path.join(OUT, 'index.json'), 'w') as f:
-            json.dump({'built': time.strftime('%Y-%m-%d'), 'cells': index, 'failed': failed}, f, separators=(',', ':'))
+    if not only: write_index(index, failed)
     print('done; failed cells:', failed)
 
 if __name__ == '__main__':
