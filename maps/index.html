@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#0f766e">
+<title>Raasta Maps</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="vendor/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="map" aria-label="Map"></div>
+
+<header id="top">
+  <form id="searchForm" autocomplete="off">
+    <input id="q" type="search" placeholder="Search places in India" aria-label="Search">
+    <button type="button" id="micBtn" class="icon" title="Search by voice" aria-label="Search by voice">🎤</button>
+  </form>
+  <ul id="results" hidden></ul>
+  <div id="chips" role="toolbar" aria-label="Nearby">
+    <button data-cat="hospital">🏥 Hospital</button>
+    <button data-cat="fuel">⛽ Petrol</button>
+    <button data-cat="atm">🏧 ATM</button>
+    <button data-cat="pharmacy">💊 Pharmacy</button>
+    <button data-cat="ev">🔌 EV charging</button>
+    <button data-cat="toilets">🚻 Toilets</button>
+    <button data-cat="food">🍛 Food</button>
+    <button data-cat="police">🚓 Police</button>
+    <button data-cat="bus">🚌 Bus stop</button>
+    <button data-cat="rail">🚉 Railway</button>
+    <button data-cat="temple">🛕 Temple</button>
+    <button data-cat="parking">🅿️ Parking</button>
+  </div>
+</header>
+
+<div id="fabs">
+  <button id="layersBtn" class="fab" title="Map type" aria-label="Map type">🗺️</button>
+  <button id="bumpsBtn" class="fab" title="Show speed breakers" aria-label="Show speed breakers">〰️</button>
+  <button id="boundaryBtn" class="fab" title="Show boundary" aria-label="Show boundary">⬚</button>
+  <button id="locBtn" class="fab" title="My location" aria-label="My location">◎</button>
+</div>
+
+<div id="toast" role="status" aria-live="polite" hidden></div>
+
+<section id="sheet" aria-live="polite">
+  <div class="grip"></div>
+  <div id="sheetBody">
+    <h2>Raasta Maps</h2>
+    <p class="muted">Free map for India. Search a place, tap a chip for the nearest hospital, petrol pump or ATM, or long-press the map to pick a spot.</p>
+    <div class="row">
+      <button id="driveBtn" class="primary">🚗 Start drive mode</button>
+      <button id="savedBtn">⭐ Saved</button>
+      <button id="aboutBtn">ⓘ About</button>
+    </div>
+  </div>
+</section>
+
+<div id="drivebar" hidden>
+  <div id="driveInfo"><b id="speed">0</b><small>km/h</small><span id="nextBump">Watching for speed breakers…</span></div>
+  <button id="reportBtn" title="Mark a speed breaker here">＋ Bump here</button>
+  <button id="stopDrive">Stop</button>
+</div>
+
+<script src="vendor/leaflet.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
