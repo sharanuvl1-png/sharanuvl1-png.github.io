@@ -6,7 +6,8 @@
   const VEH = { car: 'car', truck: 'truck', bus: 'bus', motorcycle: 'bike', bicycle: 'cycle', person: 'person' };
   const WIDTH_M = { car: 1.8, truck: 2.5, bus: 2.6, bike: 0.8, cycle: 0.6, person: 0.5 };
   const HFOV = 66 * Math.PI / 180; // typical phone main camera, landscape-ish; distances are estimates
-  const dc = { view: localStorage.getItem('raasta.dcView') || 'road', on: false, model: null, stream: null, tracks: [], lastSay: 0, night: false, lightBase: null, horn: null };
+  const BROKERS = ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt'];
+  const dc = { role: 'front', pair: null, rear: [], rearAt: 0, view: localStorage.getItem('raasta.dcView') || 'road', on: false, model: null, stream: null, tracks: [], lastSay: 0, night: false, lightBase: null, horn: null };
 
   function speak(t, gap = 4000) {
     if (Date.now() - dc.lastSay < gap) return;
@@ -32,10 +33,11 @@
     loop();
   }
   function stop() {
-    dc.on = false; dc.stream?.getTracks().forEach(t => t.stop()); dc.stream = null; dc.tracks = []; dc.lightBase = null;
+    dc.on = false; dc.pair?.clients?.forEach(c => c.end(true)); dc.pair = null; dc.role = 'front'; dc.rear = []; clearInterval(dc.pairTimer); $('#dcPair').hidden = true; dc.stream?.getTracks().forEach(t => t.stop()); dc.stream = null; dc.tracks = []; dc.lightBase = null;
     $('#dashcam').hidden = true; document.body.classList.remove('dashcam');
     const c = $('#dcCanvas'); c.getContext('2d').clearRect(0, 0, c.width, c.height);
   }
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
   function load(src) { return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = rej; document.head.appendChild(s); }); }
 
   const iou = (a, b) => {
@@ -90,7 +92,9 @@
           g.strokeRect(ox + t.box[0] * s, oy + t.box[1] * s, t.box[2] * s, t.box[3] * s);
           g.font = `${13 * devicePixelRatio}px system-ui`; g.fillText(t.cls + (t.state !== 'seen' ? ' · ' + t.state : ''), ox + t.box[0] * s + 4, oy + t.box[1] * s - 6);
         });
+        if (dc.role === 'rear') { pairSend(); banner(`📷 Rear camera for code <b>${dc.pair?.code}</b>${dc.pair?.ok ? ' · linked' : ' · connecting…'}<small>Point this phone out of the back window. ${dc.tracks.length} on camera.</small>`); await sleep(Math.max(30, 220 - (performance.now() - t0))); continue; }
         drawRoad();
+        const behind = rearLive() && dc.rear.filter(r => r.c !== 'person' && (r.s === 'closer' || r.s === 'oncoming') && r.d < 30).sort((a, b) => a.d - b.d)[0];
         // Night: headlights show up as bright spots before the vehicle does.
         const lg = lum.getContext('2d', { willReadFrequently: true }); lg.drawImage(v, 0, 0, 96, 54);
         const px = lg.getImageData(0, 0, 96, 36).data; let sum = 0, bright = 0;
@@ -102,13 +106,14 @@
           lights = bright > Math.max(6, dc.lightBase * 2.5);
         }
         // Speak and show the most urgent thing.
-        if (worst?.state === 'oncoming') { banner(`<b>⚠️ Oncoming ${worst.cls}</b><small>Keep left and slow down</small>`, true); if (!worst.warned) speak(`Oncoming ${worst.cls}. Keep left.`); dc.tracks.forEach(t => { if (t.box === worst.box) t.warned = true; }); }
+        if (behind && !(worst?.state === 'oncoming')) { const side = behind.l > 1 ? 'on your right' : behind.l < -1 ? 'on your left' : 'right behind you'; banner(`<b>⚠️ ${behind.c[0].toUpperCase() + behind.c.slice(1)} coming up ${side}</b><small>~${Math.round(behind.d / 5) * 5} m behind · rear phone</small>`, true); speak(`${behind.c} coming up ${side}.`, 5000); }
+        else if (worst?.state === 'oncoming') { banner(`<b>⚠️ Oncoming ${worst.cls}</b><small>Keep left and slow down</small>`, true); if (!worst.warned) speak(`Oncoming ${worst.cls}. Keep left.`); dc.tracks.forEach(t => { if (t.box === worst.box) t.warned = true; }); }
         else if (worst?.state === 'closer') { banner(`<b>⚠️ ${worst.cls[0].toUpperCase() + worst.cls.slice(1)} ahead, getting closer</b><small>Slow down</small>`, true); if (!worst.warned) speak(`${worst.cls} ahead, getting closer.`); dc.tracks.forEach(t => { if (t.box === worst.box) t.warned = true; }); }
         else if (worst?.state === 'near' && worst.cls === 'person') { banner('<b>🚶 Person on the road ahead</b><small>Slow down</small>', true); speak('Person ahead.', 6000); }
         else if (lights) { banner('<b>💡 Headlights ahead</b><small>A vehicle may be coming around the bend</small>', true); speak('Headlights ahead. A vehicle may be coming.', 6000); }
         else banner(`${dc.tracks.length ? `👀 ${dc.tracks.length} on camera` : '👀 Watching the road'}${dc.night ? ' · night mode' : ''}<small>The camera can't see round a bend. Always expect oncoming traffic.</small>`);
       }
-      await new Promise(r => setTimeout(r, Math.max(30, 160 - (performance.now() - t0))));
+      await sleep(Math.max(30, 160 - (performance.now() - t0)));
     }
   }
 
@@ -117,7 +122,8 @@
     const c = $('#dcRoad'); if (dc.view !== 'road') { c.hidden = true; return; } c.hidden = false;
     const dpr = devicePixelRatio, Wc = c.width = c.clientWidth * dpr, Hc = c.height = c.clientHeight * dpr;
     const g = c.getContext('2d');
-    const top = Hc * 0.30, bot = Hc - 190 * devicePixelRatio, cxs = Wc / 2, K = 9, MAXD = 70;
+    const linked = dc.pair && dc.role === 'front';
+    const top = Hc * 0.30, bot = linked ? Hc * 0.58 : Hc - 190 * devicePixelRatio, cxs = Wc / 2, K = 9, MAXD = 70;
     const yAt = d => top + (bot - top) * (K / (d + K));            // perspective: far = high up
     const half = y => (Wc * 0.42) * ((y - top) / (bot - top)) + Wc * 0.02; // road half-width on screen
     const xAt = (lat, y) => cxs + lat / 5 * half(y);                // road is ~10 m wide, ±5 m
@@ -147,7 +153,19 @@
       g.fillText(`${t.cls} ~${Math.round(t.d / 5) * 5} m`, x + w / 2, y - h - 6 * dpr);
     });
     // your car
-    const yw = Hc - 96 * dpr, w = 52 * dpr, h = 80 * dpr, x = xAt(-2, Hc) - w / 2;
+    const yw = linked ? bot + 70 * dpr : Hc - 96 * dpr, w = 52 * dpr, h = 80 * dpr, x = (linked ? xAt(-2, bot) : xAt(-2, Hc)) - w / 2;
+    if (linked) { // road behind you, seen by the rear phone (its left and right are swapped)
+      const z0 = yw + 6 * dpr, z1 = Hc - 100 * dpr, hw = half(bot);
+      g.fillStyle = '#1f2a3d'; g.fillRect(cxs - hw, z0, hw * 2, z1 - z0);
+      g.fillStyle = '#94a3b8'; g.textAlign = 'left'; g.font = `${12 * dpr}px system-ui`;
+      g.fillText(rearLive() ? '⬇ Behind you (rear phone)' : '⬇ Rear phone not sending', cxs - hw + 8 * dpr, z0 + 16 * dpr);
+      if (rearLive()) dc.rear.filter(r => r.d < 45).forEach(r => {
+        const yy = z0 + (z1 - z0) * Math.min(1, r.d / 45), sc = hw / 5, ww = Math.max(10 * dpr, WIDTH_M[r.c] * sc * 0.8), hh = ww * 1.3;
+        const xx = Math.min(Wc - ww, Math.max(0, cxs - r.l / 5 * hw - ww / 2));
+        g.fillStyle = VCOL[r.s] || VCOL.seen; g.beginPath(); g.roundRect(xx, yy, ww, hh, 6 * dpr); g.fill();
+        g.fillStyle = '#fff'; g.textAlign = 'center'; g.font = `600 ${11 * dpr}px system-ui`; g.fillText(`${r.c} ~${Math.round(r.d / 5) * 5} m`, xx + ww / 2, yy + hh + 13 * dpr);
+      });
+    }
     g.fillStyle = '#14b8a6'; g.beginPath(); g.roundRect(x, yw - h, w, h, 14 * dpr); g.fill();
     g.fillStyle = '#0f172a'; g.fillRect(x + w * 0.14, yw - h * 0.8, w * 0.72, h * 0.22);
     g.fillStyle = '#e2e8f0'; g.textAlign = 'center'; g.font = `600 ${12 * dpr}px system-ui`; g.fillText('You', x + w / 2, yw - h * 0.35);
@@ -186,8 +204,53 @@
     if (!dc.horn) return; clearInterval(dc.horn.timer); dc.horn.stream.getTracks().forEach(t => t.stop()); dc.horn.ctx.close(); dc.horn = null;
     $('#hornBtn')?.classList.remove('on', 'hear');
   }
+  /* Rear phone link: your second phone at the back window sends what it sees (only object type, rough
+     distance and side, no video, no location) to this phone through a public relay, under a random code. */
+  const rearLive = () => Date.now() - dc.rearAt < 2500;
+  async function pairConnect(code) {
+    if (!window.mqtt) await load('vendor/mqtt.min.js');
+    dc.pair?.clients?.forEach(c => c.end(true));
+    const topic = 'raasta/pair/v1/' + code;
+    dc.pair = { code, topic, ok: false, clients: BROKERS.map(url => {
+      const c = mqtt.connect(url, { clientId: 'rp_' + Math.random().toString(36).slice(2, 12), clean: true, reconnectPeriod: 3000, connectTimeout: 8000 });
+      c.on('connect', () => { dc.pair.ok = true; if (dc.role === 'front') c.subscribe(topic, { qos: 0 }); paintPair(); });
+      c.on('message', (t, buf) => { try { const m = JSON.parse(buf.toString()); if (Array.isArray(m.v)) { dc.rear = m.v; dc.rearAt = Date.now(); } } catch { /* ignore */ } });
+      return c;
+    }) };
+  }
+  let lastSend = 0;
+  function pairSend() {
+    if (!dc.pair || Date.now() - lastSend < 200) return; lastSend = Date.now();
+    const v = dc.tracks.filter(t => t.d != null).map(t => ({ c: t.cls, d: Math.round(t.d), l: +t.lat.toFixed(1), s: t.state }));
+    const msg = JSON.stringify({ v });
+    dc.pair.clients.forEach(c => c.connected && c.publish(dc.pair.topic, msg, { qos: 0, retain: false }));
+  }
+  function paintPair() {
+    const st = $('#pairStatus'); if (!st || $('#dcPair').hidden) return;
+    st.textContent = dc.role === 'rear' ? '' : dc.pair ? (rearLive() ? '✅ rear phone linked' : 'waiting for the rear phone…') : '';
+  }
+  function buildPair(code) {
+    const el = $('#dcPair');
+    el.innerHTML = `<h3>🔗 Rear phone</h3>
+      <p>Use a second phone of yours at the back window to see vehicles coming up behind you.</p>
+      <p><b>This phone is in front.</b> Its code: <span class="code">${code}</span> <span id="pairStatus"></span></p>
+      <p>On the second phone open Raasta, tap 🚗 Drive mode, then 📷, then 🔗, and type this code under "Be the rear camera".</p>
+      <hr><p><b>Be the rear camera</b> (on the second phone):</p>
+      <input id="rearCode" class="field" placeholder="Code from the front phone" autocapitalize="characters" autocomplete="off">
+      <div class="row"><button class="primary" id="rearGo">Start as rear camera</button><button id="pairClose">Close</button></div>
+      <p class="small">Both phones need mobile data. Only the type of vehicle, rough distance and side are sent, with a delay of about half a second.</p>`;
+    $('#rearGo').onclick = async () => { const c = $('#rearCode').value.trim().toUpperCase(); if (c.length < 6) return window.toast?.('Type the code from the front phone', 3000, true); dc.role = 'rear'; await pairConnect(c); el.hidden = true; if (!dc.on) start(); };
+    $('#pairClose').onclick = () => { el.hidden = true; };
+  }
+  async function pairOpen() {
+    let code = localStorage.getItem('raasta.pairCode');
+    if (!code) { const A = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; code = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => A[b % A.length]).join(''); localStorage.setItem('raasta.pairCode', code); }
+    buildPair(code); $('#dcPair').hidden = false; paintPair();
+    if (dc.role === 'front' && !dc.pair) await pairConnect(code).catch(() => window.toast?.('Could not start the link', 3000, true));
+    clearInterval(dc.pairTimer); dc.pairTimer = setInterval(paintPair, 1500);
+  }
   function setView(v) { dc.view = v; localStorage.setItem('raasta.dcView', v); $('#dashcam').classList.toggle('roadview', v === 'road'); $('#dcView').textContent = v === 'road' ? '📹 Camera view' : '🛣️ Road view'; }
   document.addEventListener('DOMContentLoaded', () => {});
-  setTimeout(() => { const b = $('#dcView'); if (b) { b.onclick = () => setView(dc.view === 'road' ? 'camera' : 'road'); setView(dc.view); } }, 0);
+  setTimeout(() => { const pb = $('#dcPairBtn'); if (pb) pb.onclick = pairOpen; const b = $('#dcView'); if (b) { b.onclick = () => setView(dc.view === 'road' ? 'camera' : 'road'); setView(dc.view); } }, 0);
   window.dashcam = { start, stop, toggle: () => (dc.on ? stop() : start()), horn: () => (dc.horn ? hornStop() : hornStart()), get on() { return dc.on; } };
 })();
