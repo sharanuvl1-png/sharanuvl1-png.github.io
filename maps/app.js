@@ -24,6 +24,10 @@ const LAYERS = {
     L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, attribution: 'Imagery © Esri' }),
     L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19 })
   ]),
+  Hills: L.layerGroup([
+    L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', { maxZoom: 20, subdomains: 'abcd', attribution: '© OpenStreetMap contributors © CARTO' }),
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Elevation/World_Hillshade/MapServer/tile/{z}/{y}/{x}', { maxZoom: 16, maxNativeZoom: 16, opacity: .35, className: 'hillshade', attribution: 'Hillshade © Esri' })
+  ]),
   Terrain: L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', { maxZoom: 17, attribution: '© OpenStreetMap, SRTM | © OpenTopoMap' })
 };
 let layerName = store.get('layer', 'Street');
@@ -545,6 +549,50 @@ function lineDist(p, coords, from = 0, to = coords.length - 1) { // closest poin
   }
   return best;
 }
+// Sharp curves and ghat sections, worked out from the route's shape. They say nothing about
+// whether a vehicle is coming: every warning tells the driver to assume one is.
+function findCurves(r) {
+  const cum = cumulative(r.coords), total = cum[cum.length - 1];
+  const STEP = 10, pts = []; // resample every 10 m
+  let j = 0;
+  for (let d = 0; d <= total; d += STEP) {
+    while (j < cum.length - 2 && cum[j + 1] < d) j++;
+    const seg = cum[j + 1] - cum[j] || 1, t = Math.min(1, Math.max(0, (d - cum[j]) / seg));
+    const a = r.coords[j], b = r.coords[j + 1] || a;
+    pts.push({ ll: L.latLng(a[1] + (b[1] - a[1]) * t, a[0] + (b[0] - a[0]) * t), d });
+  }
+  const turnAt = r.steps.filter(s => s.type !== 1 && s.type !== 'depart').map(s => cum[Math.min(s.idx, cum.length - 1)]);
+  const W = 4; // 40 m each side
+  const delta = pts.map((p, i) => {
+    if (i < W || i >= pts.length - W) return 0;
+    const b1 = bearing(pts[i - W].ll, p.ll), b2 = bearing(p.ll, pts[i + W].ll);
+    return ((b2 - b1 + 540) % 360) - 180; // + right, - left
+  });
+  const curves = [];
+  for (let i = 0; i < pts.length; i++) {
+    if (Math.abs(delta[i]) < 55) continue;
+    let k = i, best = i;
+    while (k < pts.length && Math.abs(delta[k]) >= 40 && Math.sign(delta[k]) === Math.sign(delta[i])) { if (Math.abs(delta[k]) > Math.abs(delta[best])) best = k; k++; }
+    const at = pts[best].d;
+    if (!turnAt.some(t => Math.abs(t - at) < 40)) // a junction turn is a manoeuvre, not a curve
+      curves.push({ d: at, ll: pts[best].ll, angle: Math.round(Math.abs(delta[best])), dir: delta[best] > 0 ? 'right' : 'left', kind: Math.abs(delta[best]) >= 110 ? 'hairpin' : 'sharp' });
+    i = k;
+  }
+  // Ghat section: 4 or more sharp curves within 2 km, merged into stretches.
+  const ghats = [];
+  curves.forEach((c, i) => {
+    const n = curves.filter(o => o.d >= c.d && o.d <= c.d + 2000).length;
+    if (n < 4) return;
+    const end = curves.filter(o => o.d <= c.d + 2000).pop().d;
+    const last = ghats[ghats.length - 1];
+    if (last && c.d <= last.end + 500) last.end = Math.max(last.end, end); else ghats.push({ start: c.d, end });
+  });
+  ghats.forEach(g => (g.count = curves.filter(c => c.d >= g.start && c.d <= g.end).length));
+  r.curves = curves; r.ghats = ghats;
+}
+const curveSay = c => c.kind === 'hairpin'
+  ? `Hairpin bend ${c.dir === 'left' ? 'to the left' : 'to the right'} ahead. Slow down, keep left, sound your horn. Expect oncoming traffic.`
+  : `Sharp ${c.dir} curve ahead. Slow down, keep left, sound your horn.`;
 function cumulative(coords) { const c = [0]; for (let i = 1; i < coords.length; i++) c.push(c[i - 1] + dist(L.latLng(coords[i - 1][1], coords[i - 1][0]), L.latLng(coords[i][1], coords[i][0]))); return c; }
 
 async function directions(dest, mode = store.get('mode', 'car')) {
@@ -558,7 +606,7 @@ async function directions(dest, mode = store.get('mode', 'car')) {
   let routes;
   try { routes = await work('Finding the best route…', () => fetchRoutes(from, dest, mode)); }
   catch { showSheet(title + errBox(navigator.onLine ? 'The route service is slow right now.' : 'You are offline.', 'retryRoute')); $('#retryRoute').onclick = () => directions(dest, mode); return; }
-  routes.forEach(r => (r.nh = nhShare(r)));
+  routes.forEach(r => { r.nh = nhShare(r); if (mode !== 'foot') findCurves(r); });
   // Pick: fastest, or with "prefer National Highways" the route with most NH that's at most 20% slower.
   const fastest = Math.min(...routes.map(r => r.duration));
   let pick = routes.findIndex(r => r.duration === fastest);
@@ -578,6 +626,7 @@ function drawRoute(keepView) {
   routes.forEach((x, i) => { if (i !== pick) L.polyline(x.coords.map(c => [c[1], c[0]]), { color: '#94a3b8', weight: 6, opacity: .85 }).on('click', () => { route.pick = i; drawRoute(true); }).addTo(routeLayer); });
   const main = L.polyline(r.coords.map(c => [c[1], c[0]]), { color: '#0f766e', weight: 7 }).addTo(routeLayer);
   (r.bumps || []).forEach(p => L.circleMarker(p, bumpStyle).addTo(routeLayer));
+  (r.curves || []).forEach(c => L.marker(c.ll, { icon: L.divIcon({ className: 'curve ' + c.kind, html: c.dir === 'left' ? '↶' : '↷', iconSize: [20, 20], iconAnchor: [10, 10] }), interactive: false }).addTo(routeLayer));
   (r.tolls || []).forEach(t => L.marker(t.ll, { icon: L.divIcon({ className: 'pin', html: '🛂', iconSize: [22, 22], iconAnchor: [11, 11] }) }).bindPopup(esc(t.name || 'Toll plaza')).addTo(routeLayer));
   if (!keepView) map.fitBounds(main.getBounds().pad(0.15));
   const hz = r.hazardFail ? '<p class="muted">Could not check speed breakers and tolls right now.</p>' : '';
@@ -588,6 +637,7 @@ function drawRoute(keepView) {
     <div class="stat"><div><b>${fmtTime(r.duration)}</b><small>without traffic</small></div><div><b>${fmtDist(r.distance)}</b><small>distance</small></div>
     ${mode !== 'foot' ? `<div><b>${r.bumps ? r.bumps.length : loading ? '<span class="spin"></span>' : '?'}</b><small>speed breakers</small></div><div><b>${r.nh.pct}%</b><small>on highways</small></div>` : ''}</div>
     ${r.nh.refs.length ? `<p class="muted">Via ${r.nh.refs.map(esc).join(', ')}</p>` : ''}
+    ${r.curves?.length ? `<p>〽️ <b>${r.curves.length} sharp curve${r.curves.length > 1 ? 's' : ''}</b>${r.curves.filter(c => c.kind === 'hairpin').length ? ` (${r.curves.filter(c => c.kind === 'hairpin').length} of them hairpin bends)` : ''}${r.ghats.length ? `. ⛰️ Ghat road: ${r.ghats.map(g => `${fmtDist(g.end - g.start)} with ${g.count} curves, starting after ${fmtDist(g.start)}`).join('; ')}` : ''}. <span class="muted">You'll hear a warning before each one.</span></p>` : ''}
     ${tollLine}${hz}
     ${routes.length > 1 ? `<div class="seg wrap">${routes.map((x, i) => `<button data-r="${i}" class="${i === pick ? 'on' : ''}">Route ${i + 1}: ${fmtTime(x.duration)}${x.duration === fastest ? ' ⚡ fastest' : ''}${x.nh.pct >= 30 ? ' · ' + x.nh.pct + '% highway' : ''}${x.tolls ? ' · ' + x.tolls.length + ' tolls' : ''}</button>`).join('')}</div>` : ''}
     ${mode !== 'foot' ? `<label class="check"><input type="checkbox" id="nhPref" ${preferNH ? 'checked' : ''}> Prefer National Highways</label>` : ''}
@@ -623,7 +673,7 @@ async function startDrive(rt) {
 function stopDrive() {
   if (watchId != null) navigator.geolocation.clearWatch(watchId);
   watchId = null; lastPos = null; heading = null; warned.clear(); nav = null;
-  document.body.classList.remove('driving'); $('#drivebar').hidden = true; $('#navbar').hidden = true; $('#drivebar').classList.remove('alert');
+  document.body.classList.remove('driving'); $('#drivebar').hidden = true; $('#navbar').hidden = true; $('#curveWarn').hidden = true; $('#drivebar').classList.remove('alert');
   wakeLock?.release?.(); wakeLock = null; speechSynthesis?.cancel(); fitFabs();
 }
 $('#stopDrive').onclick = stopDrive;
@@ -635,7 +685,7 @@ function paintNav(along) {
   const eta = nav.r.duration * (left / Math.max(1, nav.r.distance));
   $('#navArrow').textContent = ARROW(s.type);
   $('#navDist').textContent = fmtDist(toTurn);
-  $('#navText').textContent = s.text;
+  $('#navText').textContent = [4, 5, 6, 'arrive'].includes(s.type) && toTurn > 200 ? 'Continue to your destination' : s.text;
   $('#navLeft').textContent = `${fmtDist(left)} · ${fmtTime(eta)} left · arrive ${new Date(Date.now() + eta * 1000).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}`;
   return toTurn;
 }
@@ -644,7 +694,7 @@ async function reroute() {
   say('Re-routing'); toast('Off route. Finding a new route…', 3000);
   try {
     const routes = await work('Re-routing…', () => fetchRoutes(me, nav.dest, nav.mode));
-    routes.forEach(r => (r.nh = nhShare(r)));
+    routes.forEach(r => { r.nh = nhShare(r); findCurves(r); });
     route = { dest: nav.dest, mode: nav.mode, routes, pick: 0, fastest: routes[0].duration };
     routeLayer.clearLayers(); L.polyline(routes[0].coords.map(c => [c[1], c[0]]), { color: '#0f766e', weight: 7 }).addTo(routeLayer);
     setupNav(route);
@@ -669,6 +719,7 @@ function onDrive(pos) {
     else {
       nav.off = 0; nav.seg = near.i;
       const along = nav.cum[near.i] + (nav.cum[near.i + 1] - nav.cum[near.i]) * (near.t || 0);
+      nav.along = along;
       while (nav.step < nav.r.steps.length - 1 && nav.stepCum[nav.step] < along + 5) nav.step++;
       const toTurn = paintNav(along), s = nav.r.steps[nav.step], key = nav.step;
       const far = Math.max(300, spd * 12);
@@ -676,6 +727,22 @@ function onDrive(pos) {
       if (toTurn <= Math.max(40, spd * 3) && !nav.said.has(key + 'b')) { nav.said.add(key + 'b'); say(s.pre); }
       if (nav.step === nav.r.steps.length - 1 && toTurn < 25 && !nav.said.has('done')) { nav.said.add('done'); say('You have arrived'); toast('You have arrived 🏁', 5000); }
     }
+  }
+
+  // Curves and ghat sections ahead (navigation only: needs the route's shape)
+  if (nav && nav.along != null) {
+    const look = Math.max(180, Math.min(450, spd * 9));
+    const c = (nav.r.curves || []).find(c => c.d > nav.along && c.d - nav.along < look);
+    if (c) {
+      const key = 'c' + c.d;
+      $('#curveWarn').hidden = false;
+      $('#curveWarn').innerHTML = `<b>${c.kind === 'hairpin' ? '⚠️ Hairpin bend' : '⚠️ Sharp ' + c.dir + ' curve'}</b> in ${fmtDist(c.d - nav.along)}<small>Slow down · keep left · horn · expect oncoming traffic</small>`;
+      if (!nav.said.has(key)) { nav.said.add(key); setTimeout(() => say(curveSay(c)), speechSynthesis?.speaking ? 2500 : 0); navigator.vibrate?.([120, 80, 120]); }
+    } else $('#curveWarn').hidden = true;
+    (nav.r.ghats || []).forEach(g => {
+      const key = 'g' + g.start;
+      if (g.start - nav.along < 1500 && g.start - nav.along > 0 && !nav.said.has(key)) { nav.said.add(key); say(`Ghat road ahead for ${fmtDist(g.end - g.start).replace('km', 'kilometres')}, with ${g.count} sharp curves. Drive slowly, stay in your lane, and use your horn at blind turns.`); }
+    });
   }
 
   // Speed breakers ahead
@@ -788,7 +855,8 @@ function showGuide() {
     <li><span>🚧</span><div><b>Bumps</b><br>Show speed breakers as orange dots (zoom in on a road). Red dots are ones you marked.</div></li>
     <li><span>🚦</span><div><b>Traffic</b><br>Live traffic from TomTom. Needs your free key the first time.</div></li>
     <li><span>🗾</span><div><b>Borders</b><br>Outline the state, district, taluk and village where the map is centred, with area.</div></li>
-    <li><span>🛰️</span><div><b>Map type</b><br>Street, satellite or terrain map.</div></li>
+    <li><span>🛰️</span><div><b>Map type</b><br>Street, Hills (street map with mountains shaded), satellite or terrain.</div></li>
+    <li><span>〽️</span><div><b>Curve warnings</b><br>While navigating, a spoken warning before sharp curves, hairpin bends and ghat roads. It can't see other vehicles, so always assume one is coming.</div></li>
     <li><span>⭐</span><div><b>Good food</b><br>Sit-down restaurants near you; tap Reviews to see Google ratings.</div></li>
     <li><span>🚗</span><div><b>Drive mode</b><br>Speed, and a spoken warning before each speed breaker. With a route, it also speaks every turn.</div></li>
     <li><span>➜</span><div><b>Directions</b><br>Car, bike/scooter or walk. Shows highways, toll plazas and speed breakers on each route.</div></li>
