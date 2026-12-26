@@ -63,3 +63,13 @@ body.driving #fabs{bottom:20px}
 .leaflet-control-attribution{font-size:10px}
 .leaflet-top.leaflet-left{display:none}
 [hidden]{display:none!important}
+#busy{position:fixed;top:0;left:0;right:0;height:4px;z-index:1500;overflow:hidden;background:#0f766e33}
+#busy i{position:absolute;top:0;bottom:0;width:35%;background:#0f766e;animation:busy 1s linear infinite}
+@keyframes busy{from{left:-35%}to{left:100%}}
+#status{position:fixed;left:50%;top:calc(env(safe-area-inset-top) + 118px);transform:translateX(-50%);z-index:1210;background:#fff;color:#10201e;padding:8px 14px;border-radius:999px;box-shadow:0 2px 10px #0003;display:flex;gap:8px;align-items:center;white-space:nowrap;max-width:92vw;overflow:hidden;text-overflow:ellipsis}
+#status::before{content:"";width:14px;height:14px;border-radius:50%;border:2px solid #0f766e;border-right-color:transparent;animation:spin .8s linear infinite;flex:none}
+@keyframes spin{to{transform:rotate(360deg)}}
+#toast{top:calc(env(safe-area-inset-top) + 160px)}
+#toast.err{background:#b91c1c}
+.spin{display:inline-block;width:14px;height:14px;border-radius:50%;border:2px solid #0f766e;border-right-color:transparent;animation:spin .8s linear infinite;vertical-align:-2px;margin-right:6px}
+.retry{margin-top:6px}
