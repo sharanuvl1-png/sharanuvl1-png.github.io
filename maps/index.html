@@ -70,11 +70,21 @@
   <div class="nv"><b id="navDist"></b><span id="navText"></span><small id="navLeft"></small></div>
 </div>
 <div id="curveWarn" hidden></div>
+<div id="dashcam" hidden>
+  <video id="dcVideo" playsinline muted></video>
+  <canvas id="dcCanvas"></canvas>
+  <canvas id="dcRoad"></canvas>
+  <div id="dcAlert"></div>
+  <div class="dcBtns"><button id="dcView">📹 Camera view</button><button id="dcClose">✕ Close</button></div>
+  <div id="dcNote">Shows only what the camera sees ahead. Distances are rough. Always expect oncoming traffic.</div>
+</div>
 <div id="drivebar" hidden>
   <div id="driveInfo"><b id="speed">0</b><small>km/h</small><span id="nextBump">Waiting for GPS…</span></div>
+  <button id="dcBtn" title="Dashcam: spot vehicles">📷</button>
+  <button id="hornBtn" title="Listen for horns">👂</button>
   <button id="driveMusic" title="Music">🎵</button>
-  <button id="reportBtn" title="Mark a speed breaker here">＋ Bump</button>
-  <button id="stopDrive">Stop</button>
+  <button id="reportBtn" title="Mark a speed breaker here" aria-label="Mark a speed breaker here">＋🚧</button>
+  <button id="stopDrive" aria-label="Stop drive mode">✕</button>
 </div>
 
 <div id="player" hidden>
@@ -90,5 +100,6 @@
 
 <script src="vendor/leaflet.js"></script>
 <script src="app.js"></script>
+<script src="dashcam.js"></script>
 </body>
 </html>
