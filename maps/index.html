@@ -10,6 +10,7 @@
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="stylesheet" href="vendor/leaflet.css">
+<link rel="stylesheet" href="vendor/maplibre-gl.css">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -47,7 +48,7 @@
   <button id="locBtn" class="fab"><span>📍</span><small>Me</small></button>
   <button id="bumpsBtn" class="fab"><span>🚧</span><small>Bumps</small></button>
   <button id="trafficBtn" class="fab"><span>🚦</span><small>Traffic</small></button>
-  <button id="boundaryBtn" class="fab"><span>🗾</span><small>Borders</small></button>
+  <button id="boundaryBtn" class="fab"><span><svg class="ind" viewBox="0 0 32 31" aria-hidden="true"><path d="M1.2,13.3 L3.2,16.1 L5.8,18.0 L6.5,21.2 L7.9,24.2 L9.3,27.5 L10.5,28.9 L11.2,28.1 L12.9,26.7 L13.3,23.7 L13.1,21.1 L15.3,20.4 L17.9,17.7 L19.9,16.2 L21.2,15.3 L22.0,15.0 L21.6,10.7 L25.0,10.2 L27.6,9.4 L30.3,8.8 L29.1,7.6 L24.6,9.2 L21.8,9.7 L21.1,10.2 L18.8,10.4 L13.9,8.4 L12.1,6.1 L11.8,4.5 L12.8,1.5 L10.8,1.5 L7.4,2.2 L6.9,3.3 L7.6,5.0 L8.4,6.7 L6.4,8.0 L4.0,9.1 L2.5,10.3 L3.6,12.0 Z" fill="#e7f5ef" stroke="#0f766e" stroke-width="1.6" stroke-dasharray="2.4 1.4" stroke-linejoin="round"/></svg></span><small>Borders</small></button>
   <button id="layersBtn" class="fab"><span>🛰️</span><small>Map type</small></button>
 </nav>
 
@@ -99,6 +100,8 @@
 </div>
 
 <script src="vendor/leaflet.js"></script>
+<script src="vendor/maplibre-gl.js"></script>
+<script src="vendor/leaflet-maplibre-gl.js"></script>
 <script src="app.js"></script>
 <script src="dashcam.js"></script>
 </body>
