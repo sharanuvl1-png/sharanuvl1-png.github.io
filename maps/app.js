@@ -7,7 +7,6 @@ const INDIA = [[6.5, 68], [37.1, 97.5]];
 const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
 const NOMINATIM = 'https://nominatim.openstreetmap.org';
 const PHOTON = 'https://photon.komoot.io/api/';
-const ROUTER = { car: 'routed-car', bike: 'routed-bike', foot: 'routed-foot' };
 const $ = s => document.querySelector(s);
 const store = {
   get: (k, d) => { try { return JSON.parse(localStorage.getItem('raasta.' + k)) ?? d; } catch { return d; } },
@@ -104,7 +103,8 @@ function home() { showSheet(homeHTML); bindHome(); }
 function bindHome() {
   $('#driveBtn').onclick = () => startDrive();
   $('#savedBtn').onclick = showSaved;
-  $('#aboutBtn').onclick = showAbout;
+  $('#musicBtn').onclick = showMusic;
+  $('#helpBtn').onclick = showGuide;
 }
 bindHome(); fitFabs();
 window.addEventListener('resize', fitFabs);
@@ -214,7 +214,7 @@ function openPlace(p, keepView) {
     </div>
     <div class="row"><button id="bumpHere">〰️ Mark speed breaker here</button></div>
     <p class="muted" style="margin-top:10px">${p.lat.toFixed(6)}, ${p.lng.toFixed(6)}</p>`);
-  $('#goBtn').onclick = () => directions(p, 'car');
+  $('#goBtn').onclick = () => directions(p);
   $('#saveBtn').onclick = () => toggleSave(p);
   $('#shareBtn').onclick = () => sharePlace(p);
   $('#bndHere').onclick = () => showBoundary(L.latLng(p.lat, p.lng));
@@ -262,13 +262,14 @@ const CATS = {
   ev: ['🔌', 'nw["amenity"="charging_station"]'],
   toilets: ['🚻', 'nw["amenity"="toilets"]'],
   food: ['🍛', 'nw["amenity"~"^(restaurant|fast_food|cafe|food_court)$"]'],
+  topfood: ['⭐', 'nw["amenity"="restaurant"]["name"]'],
   police: ['🚓', 'nw["amenity"="police"]'],
   bus: ['🚌', 'nw["highway"="bus_stop"];nw["amenity"="bus_station"]'],
   rail: ['🚉', 'nw["railway"~"^(station|halt)$"]'],
   temple: ['🛕', 'nw["amenity"="place_of_worship"]'],
   parking: ['🅿️', 'nw["amenity"="parking"]']
 };
-const catLabel = k => document.querySelector(`#chips [data-cat="${k}"]`).textContent.replace(/^\S+\s/, '');
+const catLabel = k => k === 'topfood' ? 'Restaurants' : document.querySelector(`#chips [data-cat="${k}"]`).textContent.replace(/^\S+\s/, '');
 document.querySelectorAll('#chips button').forEach(b => (b.onclick = () => nearest(b.dataset.cat)));
 
 async function nearest(cat) {
@@ -304,12 +305,15 @@ async function nearest(cat) {
     .on('click', () => openPlace(p, true)).addTo(placesLayer));
   if (!found.length) { showSheet(`${title}<p class="muted">None mapped within 12 km.</p>`); return; }
   map.fitBounds(L.latLngBounds([c, ...found.slice(0, 5).map(p => [p.lat, p.lng])]).pad(0.2));
-  showSheet(`${title}<p class="muted">${found.length} found, closest first</p><ul class="list" id="nearList"></ul>`);
+  showSheet(`${title}<p class="muted">${found.length} found, closest first${cat === 'topfood' ? '. Free map data has no star ratings, so tap Reviews to see Google ratings.' : ''}</p><ul class="list" id="nearList"></ul>`);
   found.forEach(p => {
     const li = document.createElement('li');
-    li.innerHTML = `<span class="dist">${fmtDist(p.d)}</span><div class="t"><b>${esc(p.name)}</b><small>${esc(p.sub || p.tags.opening_hours || '')}</small></div><button>Go</button>`;
+    const veg = p.tags['diet:vegetarian'] === 'only' ? '<span class="tag">Pure veg</span>' : '';
+    const info = cat.endsWith('food') ? [p.tags.cuisine?.replace(/[;_]/g, ', '), p.tags.opening_hours].filter(Boolean).join(' · ') : (p.sub || p.tags.opening_hours || '');
+    li.innerHTML = `<span class="dist">${fmtDist(p.d)}</span><div class="t"><b>${esc(p.name)}${veg}</b><small>${esc(info)}</small></div>${cat === 'topfood' ? '<button class="rv">Reviews</button>' : ''}<button class="go">Go</button>`;
     li.querySelector('.t').onclick = () => openPlace(p);
-    li.querySelector('button').onclick = () => { current = p; directions(p, 'car'); };
+    const rv = li.querySelector('.rv'); if (rv) rv.onclick = () => window.open(`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(p.name + ' ' + p.lat.toFixed(5) + ',' + p.lng.toFixed(5))}`, '_blank', 'noopener');
+    li.querySelector('.go').onclick = () => { current = p; directions(p); };
     $('#nearList').appendChild(li);
   });
 }
@@ -429,13 +433,46 @@ $('#layersBtn').onclick = () => {
 };
 
 /* ---------- directions ---------- */
+// Valhalla (FOSSGIS server) routes cars and motorbikes separately, can favour highways, and gives
+// spoken instructions. OSRM is the fallback for cars if Valhalla is down.
+const VALHALLA = 'https://valhalla1.openstreetmap.de/route';
+const MODES = [['car', '🚗 Car'], ['moto', '🏍️ Bike / scooter'], ['foot', '🚶 Walk']];
+const NH_RE = /\b(NH|AH|NE)[\s-]?\d+|national highway|expressway/i;
 let route = null;
-function stepText(s) {
-  const m = s.maneuver, road = s.name ? ` onto ${s.name}` : '';
-  const mod = m.modifier || '';
+let preferNH = store.get('preferNH', true);
+
+function decode6(str) { // Valhalla polyline, precision 6 -> [[lng, lat]]
+  const out = []; let i = 0, lat = 0, lng = 0;
+  while (i < str.length) {
+    for (const k of [0, 1]) {
+      let b, shift = 0, res = 0;
+      do { b = str.charCodeAt(i++) - 63; res |= (b & 31) << shift; shift += 5; } while (b >= 32);
+      const v = res & 1 ? ~(res >> 1) : res >> 1;
+      if (k === 0) lat += v; else lng += v;
+    }
+    out.push([lng / 1e6, lat / 1e6]);
+  }
+  return out;
+}
+function fromValhalla(trip) {
+  const coords = [], steps = [];
+  trip.legs.forEach(leg => {
+    const base = coords.length ? coords.length - 1 : 0;
+    const c = decode6(leg.shape); coords.push(...(coords.length ? c.slice(1) : c));
+    leg.maneuvers.forEach(m => steps.push({
+      text: m.instruction, pre: m.verbal_pre_transition_instruction || m.instruction,
+      alert: m.verbal_transition_alert_instruction || m.verbal_pre_transition_instruction || m.instruction,
+      distance: m.length * 1000, idx: base + m.begin_shape_index, type: m.type,
+      names: (m.street_names || []).join(' '), toll: !!m.toll
+    }));
+  });
+  return { coords, steps, distance: trip.summary.length * 1000, duration: trip.summary.time, hasToll: !!trip.summary.has_toll, src: 'valhalla' };
+}
+function osrmStepText(s) {
+  const m = s.maneuver, road = s.name ? ` onto ${s.name}` : '', mod = m.modifier || '';
   switch (m.type) {
     case 'depart': return `Head ${['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'][Math.round(m.bearing_after / 45) % 8]}${s.name ? ' on ' + s.name : ''}`;
-    case 'arrive': return 'Arrive at destination';
+    case 'arrive': return 'You have arrived';
     case 'roundabout': case 'rotary': return `At the roundabout take exit ${m.exit || ''}${road}`;
     case 'merge': return `Merge${road}`;
     case 'fork': return `Keep ${mod}${road}`;
@@ -445,100 +482,211 @@ function stepText(s) {
     default: return mod === 'straight' ? `Go straight${road}` : `Turn ${mod}${road}`;
   }
 }
-function nearLine(p, coords, tol) { // is point p within tol metres of the polyline?
-  for (let i = 0; i < coords.length - 1; i++) {
+function fromOSRM(r) {
+  const coords = r.geometry.coordinates; const steps = [];
+  let j = 0;
+  r.legs[0].steps.forEach(s => {
+    const loc = s.maneuver.location; // find the shape index of this manoeuvre
+    while (j < coords.length - 1 && !(coords[j][0] === loc[0] && coords[j][1] === loc[1])) j++;
+    const t = osrmStepText(s);
+    steps.push({ text: t, pre: t, alert: t, distance: s.distance, idx: Math.min(j, coords.length - 1), type: s.maneuver.type, names: [s.name, s.ref].filter(Boolean).join(' ') });
+  });
+  return { coords, steps, distance: r.distance, duration: r.duration, src: 'osrm' };
+}
+async function fetchRoutes(from, dest, mode) {
+  const costing = { car: ['auto'], moto: ['motorcycle', 'motor_scooter'], foot: ['pedestrian'] }[mode];
+  const opts = { auto: { use_highways: preferNH ? 1 : 0.5 }, motorcycle: { use_highways: preferNH ? 1 : 0.5 }, motor_scooter: { use_highways: preferNH ? 1 : 0.5 } };
+  for (const c of costing) {
+    const q = { locations: [{ lat: from.lat, lon: from.lng }, { lat: dest.lat, lon: dest.lng }], costing: c, costing_options: opts[c] ? { [c]: opts[c] } : undefined, alternates: mode === 'foot' ? 0 : 2, units: 'kilometers', language: 'en-US' };
+    try {
+      const d = await getJSON(`${VALHALLA}?json=${encodeURIComponent(JSON.stringify(q))}`, {}, 20000);
+      if (d.trip) return [d.trip, ...(d.alternates || []).map(a => a.trip)].map(fromValhalla);
+    } catch { /* try next */ }
+  }
+  if (mode === 'foot') throw new Error('no route');
+  const d = await getJSON(`https://routing.openstreetmap.de/routed-car/route/v1/driving/${from.lng},${from.lat};${dest.lng},${dest.lat}?overview=full&geometries=geojson&steps=true&alternatives=3`, {}, 20000);
+  if (!d.routes?.length) throw new Error('no route');
+  return d.routes.map(fromOSRM);
+}
+function nhShare(r) {
+  const nh = r.steps.filter(s => NH_RE.test(s.names)).reduce((a, s) => a + s.distance, 0);
+  const refs = [...new Set(r.steps.map(s => (s.names.match(/\b(NH|AH|NE)[\s-]?\d+[A-Z]?/i) || [])[0]).filter(Boolean).map(x => x.toUpperCase().replace(/^(NH|AH|NE)[\s-]?/, '$1 ')))];
+  return { pct: r.distance ? Math.round(nh / r.distance * 100) : 0, refs: refs.slice(0, 4) };
+}
+function sampleLine(coords, n) { const k = Math.max(1, Math.ceil(coords.length / n)); const out = coords.filter((_, i) => i % k === 0); out.push(coords[coords.length - 1]); return out; }
+// Speed breakers and toll plazas along each route, from OpenStreetMap.
+async function routeHazards(routes) {
+  const parts = routes.map(r => {
+    const line = sampleLine(r.coords, 220).map(c => `${c[1].toFixed(5)},${c[0].toFixed(5)}`).join(',');
+    return `node["traffic_calming"~"^(bump|hump|table|cushion|rumble_strip|dip|yes)$"](around:40,${line});node["barrier"="toll_booth"](around:80,${line});way["barrier"="toll_booth"](around:80,${line});`;
+  }).join('');
+  const d = await overpass(`(${parts});out center tags 3000;`, 25000);
+  const els = d.elements.map(e => ({ ll: L.latLng(e.lat ?? e.center.lat, e.lon ?? e.center.lon), toll: e.tags?.barrier === 'toll_booth', name: e.tags?.name, id: e.id }));
+  els.filter(e => !e.toll).forEach(e => bumpCache.set(e.id, e.ll));
+  const mine = myBumps().map(x => L.latLng(x.lat, x.lng));
+  routes.forEach(r => {
+    r.bumps = [...els.filter(e => !e.toll).map(e => e.ll), ...mine].filter(p => nearLine(p, r.coords, 18));
+    const tolls = els.filter(e => e.toll && nearLine(e.ll, r.coords, 80));
+    // Booths on both carriageways of one plaza sit close together: count a plaza once.
+    r.tolls = tolls.filter((t, i) => !tolls.slice(0, i).some(o => dist(o.ll, t.ll) < 600));
+  });
+}
+function nearLine(p, coords, tol) { return lineDist(p, coords).d < tol; }
+function lineDist(p, coords, from = 0, to = coords.length - 1) { // closest point on polyline: distance (m) and segment index
+  let best = { d: Infinity, i: from };
+  const kx = 111320 * Math.cos(p.lat * Math.PI / 180), ky = 110540;
+  for (let i = from; i < to; i++) {
     const a = coords[i], b = coords[i + 1];
-    const kx = 111320 * Math.cos(p.lat * Math.PI / 180), ky = 110540;
     const ax = (a[0] - p.lng) * kx, ay = (a[1] - p.lat) * ky, bx = (b[0] - p.lng) * kx, by = (b[1] - p.lat) * ky;
     const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
     const t = l2 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / l2)) : 0;
-    if (Math.hypot(ax + t * dx, ay + t * dy) < tol) return true;
+    const d = Math.hypot(ax + t * dx, ay + t * dy);
+    if (d < best.d) best = { d, i, t };
   }
-  return false;
+  return best;
 }
-async function directions(dest, mode) {
+function cumulative(coords) { const c = [0]; for (let i = 1; i < coords.length; i++) c.push(c[i - 1] + dist(L.latLng(coords[i - 1][1], coords[i - 1][0]), L.latLng(coords[i][1], coords[i][0]))); return c; }
+
+async function directions(dest, mode = store.get('mode', 'car')) {
+  if (mode === 'bike') mode = 'moto';
+  store.set('mode', mode);
   let from = me;
-  if (!from) { try { from = await locate(false); } catch { toast('Need your location for directions'); return; } }
-  showSheet(`<h2>➜ ${esc(dest.name)}</h2><p class="muted"><span class="spin"></span>Finding the best route…</p>`);
-  let d;
-  try {
-    d = await work('Finding the best route…', () => getJSON(`https://routing.openstreetmap.de/${ROUTER[mode]}/route/v1/driving/${from.lng},${from.lat};${dest.lng},${dest.lat}?overview=full&geometries=geojson&steps=true&alternatives=true`, {}, 20000));
-  } catch { showSheet(`<h2>➜ ${esc(dest.name)}</h2>` + errBox(navigator.onLine ? 'The route service is slow right now.' : 'You are offline.', 'retryRoute')); $('#retryRoute').onclick = () => directions(dest, mode); return; }
-  if (!d.routes?.length) { showSheet(`<h2>➜ ${esc(dest.name)}</h2><p class="warn">No route found.</p>`); return; }
-  // Count speed breakers on each route (driving and riding only, routes under ~150 km).
-  const routes = d.routes;
-  if (mode !== 'foot' && routes[0].distance < 150000) {
-    try {
-      const b = L.geoJSON(routes[0].geometry).getBounds().pad(0.05);
-      routes.slice(1).forEach(r => b.extend(L.geoJSON(r.geometry).getBounds()));
-      await work('Counting speed breakers on the route…', () => Promise.race([loadBumps(b), new Promise((_, j) => setTimeout(j, 12000))]));
-      const all = [...bumpCache.values(), ...myBumps().map(x => L.latLng(x.lat, x.lng))];
-      routes.forEach(r => { r.bumps = all.filter(p => b.contains(p) && nearLine(p, r.geometry.coordinates, 18)); });
-    } catch { /* bumps unknown */ }
-  }
-  route = { dest, mode, routes, pick: 0 };
+  const title = `<h2>➜ ${esc(dest.name)}</h2>`;
+  showSheet(`${title}<p class="muted"><span class="spin"></span>Finding your location…</p>`);
+  if (!from) { try { from = await locate(false); } catch { showSheet(title + errBox('Directions need your location. Turn on location and try again.', 'retryRoute')); $('#retryRoute').onclick = () => directions(dest, mode); return; } }
+  showSheet(`${title}<p class="muted"><span class="spin"></span>Finding the best ${mode === 'moto' ? 'bike' : mode === 'foot' ? 'walking' : 'car'} route…</p>`);
+  let routes;
+  try { routes = await work('Finding the best route…', () => fetchRoutes(from, dest, mode)); }
+  catch { showSheet(title + errBox(navigator.onLine ? 'The route service is slow right now.' : 'You are offline.', 'retryRoute')); $('#retryRoute').onclick = () => directions(dest, mode); return; }
+  routes.forEach(r => (r.nh = nhShare(r)));
+  // Pick: fastest, or with "prefer National Highways" the route with most NH that's at most 20% slower.
+  const fastest = Math.min(...routes.map(r => r.duration));
+  let pick = routes.findIndex(r => r.duration === fastest);
+  if (preferNH && mode !== 'foot') routes.forEach((r, i) => { if (r.duration <= fastest * 1.2 && r.nh.pct > routes[pick].nh.pct + 10) pick = i; });
+  route = { dest, mode, routes, pick, fastest };
   drawRoute();
+  if (mode !== 'foot') {
+    try { await work('Checking speed breakers and tolls on the route…', () => routeHazards(routes)); }
+    catch { routes.forEach(r => (r.hazardFail = true)); }
+    if (route && route.routes === routes) drawRoute(true);
+  }
 }
-function drawRoute() {
-  const { dest, mode, routes, pick } = route; const r = routes[pick];
+const ARROW = t => ({ 1: '⬆', 2: '⬆', 3: '⬆', 4: '🏁', 5: '🏁', 6: '🏁', 9: '↗', 10: '↱', 11: '↱', 12: '↩', 13: '↩', 14: '↰', 15: '↰', 16: '↖', 18: '↗', 19: '↖', 20: '↗', 21: '↖', 23: '↗', 24: '↖', 26: '⟳', 27: '⟳', depart: '⬆', arrive: '🏁', roundabout: '⟳', rotary: '⟳' }[t] || '⬆');
+function drawRoute(keepView) {
+  const { dest, mode, routes, pick, fastest } = route; const r = routes[pick];
   routeLayer.clearLayers();
-  routes.forEach((x, i) => { if (i !== pick) L.geoJSON(x.geometry, { style: { color: '#94a3b8', weight: 6, opacity: .8 } }).on('click', () => { route.pick = i; drawRoute(); }).addTo(routeLayer); });
-  const main = L.geoJSON(r.geometry, { style: { color: '#0f766e', weight: 7 } }).addTo(routeLayer);
-  (r.bumps || []).forEach(p => L.circleMarker(p, { radius: 6, color: '#fff', weight: 2, fillColor: '#f59e0b', fillOpacity: 1 }).addTo(routeLayer));
-  map.fitBounds(main.getBounds().pad(0.15));
-  const steps = r.legs[0].steps;
-  const fastest = Math.min(...routes.map(x => x.duration));
+  routes.forEach((x, i) => { if (i !== pick) L.polyline(x.coords.map(c => [c[1], c[0]]), { color: '#94a3b8', weight: 6, opacity: .85 }).on('click', () => { route.pick = i; drawRoute(true); }).addTo(routeLayer); });
+  const main = L.polyline(r.coords.map(c => [c[1], c[0]]), { color: '#0f766e', weight: 7 }).addTo(routeLayer);
+  (r.bumps || []).forEach(p => L.circleMarker(p, bumpStyle).addTo(routeLayer));
+  (r.tolls || []).forEach(t => L.marker(t.ll, { icon: L.divIcon({ className: 'pin', html: '🛂', iconSize: [22, 22], iconAnchor: [11, 11] }) }).bindPopup(esc(t.name || 'Toll plaza')).addTo(routeLayer));
+  if (!keepView) map.fitBounds(main.getBounds().pad(0.15));
+  const hz = r.hazardFail ? '<p class="muted">Could not check speed breakers and tolls right now.</p>' : '';
+  const loading = mode !== 'foot' && !r.bumps && !r.hazardFail;
+  const tollLine = r.tolls ? (r.tolls.length ? `<p>🛂 <b>${r.tolls.length} toll plaza${r.tolls.length > 1 ? 's' : ''}</b>: ${r.tolls.map(t => esc(t.name || 'unnamed')).join(', ')}. <span class="muted">Toll amounts aren't in the free map data; FASTag deducts them.</span></p>` : '<p>🛂 No toll plazas mapped on this route.</p>') : (r.hasToll ? '<p>🛂 This route has tolls.</p>' : '');
   showSheet(`<h2>➜ ${esc(dest.name)}</h2>
-    <div class="seg">${[['car', '🚗 Car'], ['bike', '🛵 Bike'], ['foot', '🚶 Walk']].map(([k, l]) => `<button data-m="${k}" class="${k === mode ? 'on' : ''}">${l}</button>`).join('')}</div>
-    <div class="stat"><div><b>${fmtTime(r.duration)}</b><small>no live traffic</small></div><div><b>${fmtDist(r.distance)}</b><small>distance</small></div>
-    ${r.bumps ? `<div><b>${r.bumps.length}</b><small>speed breakers</small></div>` : ''}</div>
-    ${routes.length > 1 ? `<div class="seg">${routes.map((x, i) => `<button data-r="${i}" class="${i === pick ? 'on' : ''}">Route ${i + 1}: ${fmtTime(x.duration)}${x.bumps ? ' · ' + x.bumps.length + ' bumps' : ''}${x.duration === fastest ? ' ⚡' : ''}</button>`).join('')}</div>` : ''}
-    <div class="row"><button class="primary" id="startNav">▶ Start with bump alerts</button><button id="gmaps">Open in Google Maps</button><button id="back">✕</button></div>
-    <ol class="steps">${steps.map(s => `<li>${esc(stepText(s))} <small class="muted">${s.distance ? fmtDist(s.distance) : ''}</small></li>`).join('')}</ol>`);
+    <div class="seg">${MODES.map(([k, l]) => `<button data-m="${k}" class="${k === mode ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <div class="stat"><div><b>${fmtTime(r.duration)}</b><small>without traffic</small></div><div><b>${fmtDist(r.distance)}</b><small>distance</small></div>
+    ${mode !== 'foot' ? `<div><b>${r.bumps ? r.bumps.length : loading ? '<span class="spin"></span>' : '?'}</b><small>speed breakers</small></div><div><b>${r.nh.pct}%</b><small>on highways</small></div>` : ''}</div>
+    ${r.nh.refs.length ? `<p class="muted">Via ${r.nh.refs.map(esc).join(', ')}</p>` : ''}
+    ${tollLine}${hz}
+    ${routes.length > 1 ? `<div class="seg wrap">${routes.map((x, i) => `<button data-r="${i}" class="${i === pick ? 'on' : ''}">Route ${i + 1}: ${fmtTime(x.duration)}${x.duration === fastest ? ' ⚡ fastest' : ''}${x.nh.pct >= 30 ? ' · ' + x.nh.pct + '% highway' : ''}${x.tolls ? ' · ' + x.tolls.length + ' tolls' : ''}</button>`).join('')}</div>` : ''}
+    ${mode !== 'foot' ? `<label class="check"><input type="checkbox" id="nhPref" ${preferNH ? 'checked' : ''}> Prefer National Highways</label>` : ''}
+    <div class="row"><button class="primary" id="startNav">▶ Start navigation</button><button id="gmaps">Open in Google Maps</button><button id="back">✕ Close</button></div>
+    <ol class="steps">${r.steps.map(s => `<li>${ARROW(s.type)} ${esc(s.text)} <small class="muted">${s.distance > 0 ? fmtDist(s.distance) : ''}</small></li>`).join('')}</ol>`);
   document.querySelectorAll('[data-m]').forEach(b => (b.onclick = () => directions(dest, b.dataset.m)));
-  document.querySelectorAll('[data-r]').forEach(b => (b.onclick = () => { route.pick = +b.dataset.r; drawRoute(); }));
-  $('#startNav').onclick = () => startDrive(r);
-  $('#gmaps').onclick = () => window.open(`https://www.google.com/maps/dir/?api=1&destination=${dest.lat},${dest.lng}&travelmode=${{ car: 'driving', bike: 'two-wheeler', foot: 'walking' }[mode]}`, '_blank', 'noopener');
+  document.querySelectorAll('[data-r]').forEach(b => (b.onclick = () => { route.pick = +b.dataset.r; drawRoute(true); }));
+  const nh = $('#nhPref'); if (nh) nh.onchange = () => { preferNH = nh.checked; store.set('preferNH', preferNH); directions(dest, mode); };
+  $('#startNav').onclick = () => startDrive(route);
+  $('#gmaps').onclick = () => window.open(`https://www.google.com/maps/dir/?api=1&destination=${dest.lat},${dest.lng}&travelmode=${{ car: 'driving', moto: 'two-wheeler', foot: 'walking' }[mode]}`, '_blank', 'noopener');
   $('#back').onclick = () => { routeLayer.clearLayers(); route = null; home(); };
 }
 
-/* ---------- drive mode: speed breaker voice alerts ---------- */
-let watchId = null, lastPos = null, heading = null, warned = new Set(), lastFetch = null, wakeLock = null, driveRoute = null;
-async function startDrive(r) {
-  if (!navigator.geolocation) return toast('Location is not available on this device');
-  driveRoute = r || null;
-  document.body.classList.add('driving'); $('#drivebar').hidden = false;
+/* ---------- drive mode: turn-by-turn and speed breaker alerts ---------- */
+let watchId = null, lastPos = null, heading = null, warned = new Set(), lastFetch = null, wakeLock = null;
+let nav = null; // { dest, mode, r, cum, stepCum, step, said:Set, off, rerouting }
+function setupNav(rt) {
+  const r = rt.routes[rt.pick];
+  const cum = cumulative(r.coords);
+  nav = { dest: rt.dest, mode: rt.mode, r, cum, stepCum: r.steps.map(s => cum[Math.min(s.idx, cum.length - 1)]), step: 1, said: new Set(), off: 0, seg: 0 };
+}
+async function startDrive(rt) {
+  if (!navigator.geolocation) return toast('Location is not available on this device', 3000, true);
+  nav = null; if (rt) setupNav(rt);
+  document.body.classList.add('driving'); $('#drivebar').hidden = false; $('#navbar').hidden = !nav;
   if (!bumpsOn) { bumpsOn = true; setBumpsBtn(); }
-  say('Drive mode on. I will warn you before speed breakers.');
+  say(nav ? `Starting navigation to ${nav.dest.name}. ${nav.r.steps[0]?.pre || ''}` : 'Drive mode on. I will warn you before speed breakers.');
+  if (nav) paintNav(0);
   $('#nextBump').textContent = 'Waiting for GPS…';
   try { wakeLock = await navigator.wakeLock?.request('screen'); } catch { /* optional */ }
-  watchId = navigator.geolocation.watchPosition(onDrive, () => toast('Waiting for GPS…'), { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 });
+  watchId = navigator.geolocation.watchPosition(onDrive, e => toast(e.code === 1 ? 'Allow location to navigate' : 'Waiting for GPS…', 3000, e.code === 1), { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 });
 }
 function stopDrive() {
   if (watchId != null) navigator.geolocation.clearWatch(watchId);
-  watchId = null; lastPos = null; heading = null; warned.clear(); driveRoute = null;
-  document.body.classList.remove('driving'); $('#drivebar').hidden = true; $('#drivebar').classList.remove('alert');
-  wakeLock?.release?.(); wakeLock = null; fitFabs();
+  watchId = null; lastPos = null; heading = null; warned.clear(); nav = null;
+  document.body.classList.remove('driving'); $('#drivebar').hidden = true; $('#navbar').hidden = true; $('#drivebar').classList.remove('alert');
+  wakeLock?.release?.(); wakeLock = null; speechSynthesis?.cancel(); fitFabs();
 }
 $('#stopDrive').onclick = stopDrive;
-$('#reportBtn').onclick = () => { if (me) { addMyBump(me); say('Speed breaker saved'); } };
+$('#reportBtn').onclick = () => { if (me) { addMyBump(me); say('Speed breaker saved'); } else toast('Waiting for GPS…'); };
+function paintNav(along) {
+  const s = nav.r.steps[nav.step] || nav.r.steps[nav.r.steps.length - 1];
+  const toTurn = Math.max(0, (nav.stepCum[nav.step] ?? nav.cum[nav.cum.length - 1]) - along);
+  const left = Math.max(0, nav.cum[nav.cum.length - 1] - along);
+  const eta = nav.r.duration * (left / Math.max(1, nav.r.distance));
+  $('#navArrow').textContent = ARROW(s.type);
+  $('#navDist').textContent = fmtDist(toTurn);
+  $('#navText').textContent = s.text;
+  $('#navLeft').textContent = `${fmtDist(left)} · ${fmtTime(eta)} left · arrive ${new Date(Date.now() + eta * 1000).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}`;
+  return toTurn;
+}
+async function reroute() {
+  if (nav.rerouting) return; nav.rerouting = true;
+  say('Re-routing'); toast('Off route. Finding a new route…', 3000);
+  try {
+    const routes = await work('Re-routing…', () => fetchRoutes(me, nav.dest, nav.mode));
+    routes.forEach(r => (r.nh = nhShare(r)));
+    route = { dest: nav.dest, mode: nav.mode, routes, pick: 0, fastest: routes[0].duration };
+    routeLayer.clearLayers(); L.polyline(routes[0].coords.map(c => [c[1], c[0]]), { color: '#0f766e', weight: 7 }).addTo(routeLayer);
+    setupNav(route);
+  } catch { toast('Could not re-route. Keep going, I will try again.', 3000, true); if (nav) nav.rerouting = false; }
+}
 function onDrive(pos) {
   updateMe(pos);
-  const spd = pos.coords.speed != null ? pos.coords.speed * 3.6 : lastPos ? dist(lastPos.ll, me) / Math.max(1, (pos.timestamp - lastPos.t) / 1000) * 3.6 : 0;
+  let spd = pos.coords.speed != null ? pos.coords.speed * 3.6 : lastPos ? dist(lastPos.ll, me) / Math.max(1, (pos.timestamp - lastPos.t) / 1000) * 3.6 : 0;
+  if (!(spd >= 0 && spd < 250)) spd = 0; // ignore GPS jumps
   $('#speed').textContent = Math.round(spd);
   if (pos.coords.heading != null && !isNaN(pos.coords.heading) && spd > 5) heading = pos.coords.heading;
   else if (lastPos && dist(lastPos.ll, me) > 8) heading = bearing(lastPos.ll, me);
   if (!lastPos || dist(lastPos.ll, me) > 8) lastPos = { ll: me, t: pos.timestamp };
   map.setView(me, Math.max(map.getZoom(), 16), { animate: true });
-  // Refresh bumps around us every ~1.5 km.
-  if (!lastFetch || dist(lastFetch, me) > 1500) { lastFetch = me; work('Loading speed breakers nearby…', () => loadBumps(me.toBounds(5000))).then(drawBumps).catch(() => { lastFetch = null; toast('Could not load speed breakers. Retrying…', 3000, true); }); }
-  const look = Math.max(150, Math.min(400, spd * 8)); // warn earlier at higher speed
+
+  // Turn-by-turn
+  if (nav) {
+    const c = nav.r.coords;
+    // Search near where we were last time so loops in the road don't confuse us.
+    const near = lineDist(me, c, Math.max(0, nav.seg - 5), Math.min(c.length - 1, nav.seg + 400));
+    if (near.d > 60 && pos.coords.accuracy < 50) { if (++nav.off >= 3) reroute(); }
+    else {
+      nav.off = 0; nav.seg = near.i;
+      const along = nav.cum[near.i] + (nav.cum[near.i + 1] - nav.cum[near.i]) * (near.t || 0);
+      while (nav.step < nav.r.steps.length - 1 && nav.stepCum[nav.step] < along + 5) nav.step++;
+      const toTurn = paintNav(along), s = nav.r.steps[nav.step], key = nav.step;
+      const far = Math.max(300, spd * 12);
+      if (toTurn < far && toTurn > 120 && !nav.said.has(key + 'a')) { nav.said.add(key + 'a'); say(`In ${fmtDist(Math.round(toTurn / 50) * 50).replace('km', 'kilometres').replace(' m', ' metres')}, ${s.alert}`); }
+      if (toTurn <= Math.max(40, spd * 3) && !nav.said.has(key + 'b')) { nav.said.add(key + 'b'); say(s.pre); }
+      if (nav.step === nav.r.steps.length - 1 && toTurn < 25 && !nav.said.has('done')) { nav.said.add('done'); say('You have arrived'); toast('You have arrived 🏁', 5000); }
+    }
+  }
+
+  // Speed breakers ahead
+  if (!lastFetch || dist(lastFetch, me) > 1500) { lastFetch = me; work('Loading speed breakers nearby…', () => loadBumps(me.toBounds(5000))).then(drawBumps).catch(() => { lastFetch = null; }); }
+  const look = Math.max(150, Math.min(400, spd * 8));
   let next = null;
   [...bumpCache.entries(), ...myBumps().map(b => ['m' + b.lat + ',' + b.lng, L.latLng(b.lat, b.lng)])].forEach(([id, ll]) => {
     const dd = dist(me, ll); if (dd > look) return;
     if (heading != null) { const diff = Math.abs(((bearing(me, ll) - heading) + 540) % 360 - 180); if (diff > 35) return; }
     else if (dd > 60) return;
-    if (driveRoute && !nearLine(ll, driveRoute.geometry.coordinates, 20)) return;
+    if (nav && !nearLine(ll, nav.r.coords, 20)) return;
     if (!next || dd < next.dd) next = { id, dd };
   });
   const bar = $('#drivebar');
@@ -546,6 +694,106 @@ function onDrive(pos) {
     $('#nextBump').textContent = `Speed breaker in ${fmtDist(next.dd)}`; bar.classList.add('alert');
     if (!warned.has(next.id)) { warned.add(next.id); say(`Speed breaker in ${Math.round(next.dd / 10) * 10} metres`); navigator.vibrate?.([200, 100, 200]); }
   } else { $('#nextBump').textContent = 'No speed breaker ahead'; bar.classList.remove('alert'); }
+}
+
+/* ---------- live traffic (TomTom, needs the user's own free key) ---------- */
+let trafficKey = store.get('tomtomKey', '');
+let trafficLayer = null;
+function trafficOn() {
+  if (trafficLayer) map.removeLayer(trafficLayer);
+  trafficLayer = L.layerGroup([
+    L.tileLayer(`https://api.tomtom.com/traffic/map/4/tile/flow/relative0/{z}/{x}/{y}.png?key=${encodeURIComponent(trafficKey)}&tileSize=256`, { maxZoom: 20, opacity: .9, attribution: 'Traffic © TomTom' }),
+    L.tileLayer(`https://api.tomtom.com/traffic/map/4/tile/incidents/s3/{z}/{x}/{y}.png?key=${encodeURIComponent(trafficKey)}`, { maxZoom: 20 })
+  ]).addTo(map);
+  trafficLayer.getLayers()[0].on('tileerror', () => { if (!trafficOn.warned) { trafficOn.warned = true; toast('Traffic did not load. Check your TomTom key.', 4000, true); } });
+  $('#trafficBtn').classList.add('on'); store.set('trafficOn', true);
+}
+function trafficOff() { if (trafficLayer) map.removeLayer(trafficLayer); trafficLayer = null; $('#trafficBtn').classList.remove('on'); store.set('trafficOn', false); }
+function trafficSetup() {
+  showSheet(`<h2>🚦 Live traffic</h2>
+    <p>Live traffic comes from TomTom. It's free for 200,000 map tiles a month and needs no card, but you need your own key.</p>
+    <ol><li>Sign up at <a href="https://developer.tomtom.com" target="_blank" rel="noopener">developer.tomtom.com</a></li><li>Copy the API key from your dashboard</li><li>Paste it here</li></ol>
+    <input id="ttKey" class="field" placeholder="Paste your TomTom API key" value="${esc(trafficKey)}" autocomplete="off">
+    <p class="muted">The key is saved only on this phone. Green roads are moving, orange are slow, red are jammed.</p>
+    <div class="row"><button class="primary" id="ttSave">Turn on traffic</button>${trafficKey ? '<button id="ttForget">Remove key</button>' : ''}<button id="back">← Back</button></div>`);
+  $('#ttSave').onclick = () => { trafficKey = $('#ttKey').value.trim(); if (!trafficKey) return toast('Paste the key first', 2500, true); store.set('tomtomKey', trafficKey); trafficOn.warned = false; trafficOn(); toast('Traffic on: green moving, red jammed', 3500); home(); };
+  const f = $('#ttForget'); if (f) f.onclick = () => { trafficKey = ''; store.set('tomtomKey', ''); trafficOff(); trafficSetup(); };
+  $('#back').onclick = home;
+}
+$('#trafficBtn').onclick = () => { if (trafficLayer) { trafficOff(); toast('Traffic hidden'); } else if (trafficKey) { trafficOn(); toast('Traffic on: green moving, red jammed', 3500); } else trafficSetup(); };
+if (trafficKey && store.get('trafficOn', false)) trafficOn();
+
+/* ---------- music: open YouTube / YouTube Music, or play inside with controls ---------- */
+let yt = null, ytReady = null;
+function loadYT() {
+  if (ytReady) return ytReady;
+  ytReady = new Promise((res, rej) => {
+    window.onYouTubeIframeAPIReady = res;
+    const s = document.createElement('script'); s.src = 'https://www.youtube.com/iframe_api'; s.onerror = rej; document.head.appendChild(s);
+    setTimeout(() => rej(new Error('timeout')), 15000);
+  });
+  return ytReady;
+}
+function parseYT(url) {
+  try {
+    const u = new URL(url.trim());
+    const list = u.searchParams.get('list');
+    let v = u.searchParams.get('v');
+    if (!v && /youtu\.be$/.test(u.hostname)) v = u.pathname.slice(1);
+    if (!v && u.pathname.startsWith('/shorts/')) v = u.pathname.split('/')[2];
+    return (v || list) ? { v, list } : null;
+  } catch { return null; }
+}
+async function playYT(src, video) {
+  $('#player').hidden = false; $('#player').classList.toggle('video', !!video);
+  $('#ytTitle').textContent = 'Loading music…';
+  try { await work('Loading player…', loadYT); }
+  catch { $('#ytTitle').textContent = 'Could not load YouTube'; return; }
+  const vars = { autoplay: 1, playsinline: 1, rel: 0 };
+  if (src.list) { vars.listType = 'playlist'; vars.list = src.list; }
+  const ev = {
+    onReady: e => { e.target.playVideo(); },
+    onStateChange: e => { const d = e.target.getVideoData?.(); if (d?.title) $('#ytTitle').textContent = d.title; $('#ytPlay').textContent = e.data === 1 ? '⏸' : '▶'; },
+    onError: () => { $('#ytTitle').textContent = 'This song cannot play here. Try Open in app.'; }
+  };
+  if (yt) { if (src.list) yt.loadPlaylist({ list: src.list, listType: 'playlist' }); else yt.loadVideoById(src.v); return; }
+  yt = new YT.Player('ytFrame', { videoId: src.v || undefined, playerVars: vars, events: ev, width: '100%', height: '180' });
+}
+$('#ytPlay').onclick = () => { if (!yt?.getPlayerState) return; yt.getPlayerState() === 1 ? yt.pauseVideo() : yt.playVideo(); };
+$('#ytNext').onclick = () => yt?.nextVideo?.();
+$('#ytPrev').onclick = () => yt?.previousVideo?.();
+$('#ytClose').onclick = () => { yt?.stopVideo?.(); $('#player').hidden = true; };
+$('#ytTitle').onclick = () => $('#player').classList.toggle('video');
+function showMusic() {
+  const last = store.get('ytLast', '');
+  showSheet(`<h2>🎵 Music</h2>
+    <div class="row">
+      <a class="primary" style="text-decoration:none;padding:9px 14px;border-radius:999px;background:linear-gradient(135deg,#dc2626,#f43f5e);color:#fff;font-weight:600" href="https://music.youtube.com/" target="_blank" rel="noopener">▶ Open YouTube Music</a>
+      <a style="text-decoration:none;padding:9px 14px;border-radius:999px;border:1px solid #d5e0dc;color:inherit" href="https://www.youtube.com/" target="_blank" rel="noopener">▶ Open YouTube</a>
+    </div>
+    <p style="margin-top:14px"><b>Play inside Raasta</b> with controls on the map. Paste a YouTube or YouTube Music song or playlist link:</p>
+    <input id="ytUrl" class="field" placeholder="https://music.youtube.com/playlist?list=…" value="${esc(last)}">
+    <div class="row"><button class="primary" id="ytGo">▶ Play here</button><button id="ytVid">Play with video</button><button id="back">← Back</button></div>
+    <p class="muted">Raasta can open the YouTube apps but can't control them; its own player has play, pause, next and previous. Inside Raasta, music stops if the screen turns off (drive mode keeps the screen on).</p>`);
+  const go = video => { const src = parseYT($('#ytUrl').value); if (!src) return toast('That is not a YouTube link', 2500, true); store.set('ytLast', $('#ytUrl').value.trim()); playYT(src, video); };
+  $('#ytGo').onclick = () => go(false); $('#ytVid').onclick = () => go(true);
+  $('#back').onclick = home;
+}
+$('#driveMusic').onclick = () => { const last = parseYT(store.get('ytLast', '')); if (last) playYT(last); else { stopDrive(); showMusic(); } };
+
+/* ---------- guide ---------- */
+function showGuide() {
+  showSheet(`<h2>❔ What each button does</h2><ul class="guide">
+    <li><span>📍</span><div><b>Me</b><br>Jump to where you are.</div></li>
+    <li><span>🚧</span><div><b>Bumps</b><br>Show speed breakers as orange dots (zoom in on a road). Red dots are ones you marked.</div></li>
+    <li><span>🚦</span><div><b>Traffic</b><br>Live traffic from TomTom. Needs your free key the first time.</div></li>
+    <li><span>🗾</span><div><b>Borders</b><br>Outline the state, district, taluk and village where the map is centred, with area.</div></li>
+    <li><span>🛰️</span><div><b>Map type</b><br>Street, satellite or terrain map.</div></li>
+    <li><span>⭐</span><div><b>Good food</b><br>Sit-down restaurants near you; tap Reviews to see Google ratings.</div></li>
+    <li><span>🚗</span><div><b>Drive mode</b><br>Speed, and a spoken warning before each speed breaker. With a route, it also speaks every turn.</div></li>
+    <li><span>➜</span><div><b>Directions</b><br>Car, bike/scooter or walk. Shows highways, toll plazas and speed breakers on each route.</div></li>
+  </ul><div class="row"><button id="about">ⓘ About and data</button><button id="back">← Back</button></div>`);
+  $('#back').onclick = home; $('#about').onclick = showAbout;
 }
 
 /* ---------- about ---------- */
