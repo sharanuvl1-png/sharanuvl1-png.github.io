@@ -860,7 +860,7 @@ function showGuide() {
     <li><span>🚦</span><div><b>Traffic</b><br>Live traffic from TomTom. Needs your free key the first time.</div></li>
     <li><span>🗾</span><div><b>Borders</b><br>Outline the state, district, taluk and village where the map is centred, with area.</div></li>
     <li><span>🛰️</span><div><b>Map type</b><br>Street, Hills (street map with mountains shaded), satellite or terrain.</div></li>
-    <li><span>📷</span><div><b>Dashcam</b> (in drive mode)<br>Mount the phone facing the road. It spots cars, trucks, buses and bikes, and warns when one is coming towards you or getting closer. At night it warns about headlights ahead. It can't see round a bend. Tap 🔗 Rear phone to add a second phone of yours at the back window for vehicles behind you.</div></li>
+    <li><span>📷</span><div><b>Dashcam</b> (in drive mode)<br>Mount the phone facing the road. It spots cars, trucks, buses and bikes, and warns when one is coming towards you or getting closer. At night it warns about headlights ahead. It can't see round a bend.</div></li>
     <li><span>👂</span><div><b>Horn listener</b> (in drive mode, experiment)<br>Warns when it hears a horn nearby, which on ghat roads often means a vehicle at the next bend. It can't tell which direction.</div></li>
     <li><span>〽️</span><div><b>Curve warnings</b><br>While navigating, a spoken warning before sharp curves, hairpin bends and ghat roads. It can't see other vehicles, so always assume one is coming.</div></li>
     <li><span>⭐</span><div><b>Good food</b><br>Sit-down restaurants near you; tap Reviews to see Google ratings.</div></li>

@@ -136,9 +136,3 @@ body.dashcam #fabs,body.dashcam #curveWarn{display:none}
 #driveInfo{min-width:96px}
 #driveInfo b{font-size:24px}
 #dashcam.roadview #dcNote{display:none}
-#dcPair{position:absolute;left:10px;right:10px;top:calc(env(safe-area-inset-top) + 250px);max-width:520px;margin:0 auto;background:#fff;color:var(--ink);border-radius:18px;padding:12px 16px;z-index:5;box-shadow:0 10px 30px #0008;max-height:60vh;overflow:auto}
-#dcPair h3{margin:4px 0}
-#dcPair p{margin:6px 0}
-#dcPair .code{font:700 20px ui-monospace,monospace;letter-spacing:2px;background:#eef6f4;padding:2px 8px;border-radius:8px}
-#dcPair .small{font-size:12px;color:#5b6d69}
-.dcBtns{flex-wrap:wrap;justify-content:flex-end;left:140px}
