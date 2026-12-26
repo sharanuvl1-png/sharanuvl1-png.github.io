@@ -111,3 +111,8 @@ body.driving #player{bottom:calc(env(safe-area-inset-bottom) + 84px)}
 #sheet{max-height:50vh}
 #driveInfo{flex-wrap:wrap;row-gap:0}
 #driveInfo span{flex-basis:100%;margin-left:0;font-size:13px;opacity:.9}
+#curveWarn{position:fixed;left:10px;right:10px;top:calc(env(safe-area-inset-top) + 118px);z-index:1300;max-width:640px;margin:0 auto;background:#fde047;color:#3b2f00;border-radius:16px;padding:10px 14px;box-shadow:0 6px 18px #0004;font-size:17px;display:flex;flex-direction:column}
+#curveWarn small{font-size:13px;margin-top:2px}
+.curve{display:grid!important;place-items:center;background:#fde047;color:#3b2f00;border:2px solid #fff;border-radius:50%;font-weight:800;font-size:13px;box-shadow:0 1px 3px #0006}
+.curve.hairpin{background:#f97316;color:#fff}
+.hillshade{mix-blend-mode:multiply}
