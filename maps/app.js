@@ -208,13 +208,15 @@ async function localMatches(q, c) {
     let best = 9;
     for (const key of p.keys) {
       if (key === k) { best = 0; break; }
-      if (k.length >= 4 && key.startsWith(k)) { best = Math.min(best, 0.5); continue; }
+      if (k.length >= 4 && key.startsWith(k)) { best = Math.min(best, key.length - k.length <= 2 ? 0.3 : 0.8); continue; }
       const whole = editDist(k, key, max);                       // whole name misspelt
       const start = key.length > k.length ? editDist(k, key.slice(0, k.length), max) + 0.6 : 9; // first part typed, misspelt
       best = Math.min(best, whole <= max ? whole : 9, start <= max + 0.6 && k.length >= 5 ? start : 9);
     }
     if (best < 9) hits.push({ name: p.name, sub: KIND_LABEL[p.kind] || 'Place', lat: p.lat, lng: p.lng, best, score: best + ({ c: 0, t: .2, s: .4, p: .3 }[p.kind] || .5) + Math.min(dist(c, p) / 2e6, .5), tags: { type: p.kind } });
   }
+  // "abbey fals coorg": nothing for the whole phrase, so try it without the last word (often a town or area).
+  if (!hits.length && k.split(' ').length >= 3) return localMatches(q.trim().replace(/\s+\S+$/, ''), c);
   return hits.sort((a, b) => a.score - b.score).slice(0, 6);
 }
 async function photonSearch(q, c) {
