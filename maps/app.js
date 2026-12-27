@@ -95,7 +95,7 @@ function bearing(a, b) {
   return (Math.atan2(y, x) / r + 360) % 360;
 }
 const fmtDist = m => m < 1000 ? Math.round(m / 10) * 10 + ' m' : (m / 1000).toFixed(m < 10000 ? 1 : 0) + ' km';
-function fmtTime(s) { const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60); return h ? `${h} h ${m} min` : `${m} min`; }
+function fmtTime(s) { const t = Math.max(1, Math.round(s / 60)), h = Math.floor(t / 60), m = t % 60; return h ? `${h} h ${m} min` : `${m} min`; }
 function say(text) {
   if (!('speechSynthesis' in window)) return;
   const u = new SpeechSynthesisUtterance(text); u.lang = 'en-IN'; speechSynthesis.cancel(); speechSynthesis.speak(u);
@@ -222,7 +222,7 @@ async function photonSearch(q, c) {
   for (let i = 0; i < 2; i++) {
     try {
       const d = await getJSON(url, {}, 6000);
-      return d.features.map(f => ({ name: f.properties.name || photonLabel(f.properties), sub: photonLabel(f.properties), lat: f.geometry.coordinates[1], lng: f.geometry.coordinates[0], osm: f.properties.osm_type && (f.properties.osm_type + f.properties.osm_id), tags: { type: f.properties.osm_value } }));
+      return d.features.map(f => ({ name: f.properties.name || photonLabel(f.properties), sub: photonLabel(f.properties), lat: f.geometry.coordinates[1], lng: f.geometry.coordinates[0], osm: f.properties.osm_type && (f.properties.osm_type + f.properties.osm_id), tags: { type: f.properties.osm_value, key: f.properties.osm_key } }));
     } catch { if (i === 0) await new Promise(r => setTimeout(r, 400)); }
   }
   throw new Error('photon');
@@ -254,7 +254,10 @@ async function search(pickFirst) {
     const extra = mine.filter(m => !online.some(o => dist(o, m) < 3000 && soundKey(o.name) === soundKey(m.name)));
     const localScore = m => Math.min(closeness(m.name), m.score) - ({ c: 0.3, t: 0.2 }[m.tags.type] || 0);
     const twin = o => mine.find(m => dist(o, m) < 3000 && soundKey(o.name) === soundKey(m.name));
-    const ranked = [...online.map((o, i) => { const t = twin(o); return { o, s: Math.min(closeness(o.name), t ? localScore(t) : 9) + i * 0.01 }; }),
+    // A road named after a place ("Nandi Hills Road") comes after the place itself, unless a road was asked for.
+    const wantsRoad = /\b(road|rd|street|st|marg|main|cross|highway|nh)\b/i.test(q);
+    const roadPenalty = o => !wantsRoad && (o.tags?.key === 'highway' || /\b(road|rd|street|marg)\b/i.test(o.name) && !/\b(road|rd|street|marg)\b/i.test(q)) ? 0.7 : 0;
+    const ranked = [...online.map((o, i) => { const t = twin(o); return { o, s: Math.min(closeness(o.name), t ? localScore(t) : 9) + roadPenalty(o) + i * 0.01 }; }),
       ...extra.map((m, i) => ({ o: m, s: localScore(m) + i * 0.01 }))];
     items = ranked.sort((a, b) => Math.round(a.s) - Math.round(b.s) || a.s - b.s).map(r => r.o);
     items = items.slice(0, 10);
@@ -757,19 +760,31 @@ async function directions(dest, mode = store.get('mode', 'car')) {
   let routes;
   const osrmCar = mode === 'foot' ? null : getJSON(`https://routing.openstreetmap.de/routed-car/route/v1/driving/${from.lng},${from.lat};${dest.lng},${dest.lat}?overview=false`, {}, 12000).catch(() => null);
   try { routes = await work('Finding the best route…', () => fetchRoutes(from, dest, mode)); }
-  catch { showSheet(title + errBox(navigator.onLine ? 'The route service is slow right now.' : 'You are offline.', 'retryRoute')); $('#retryRoute').onclick = () => directions(dest, mode); return; }
+  catch {
+    const far = mode === 'foot' && dist(from, dest) > 50000;
+    const modes = `<div class="seg">${MODES.map(([k, l]) => `<button data-m="${k}" class="${k === mode ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+    showSheet(title + modes + errBox(far ? 'Too far for a walking route. Try car or bike.' : navigator.onLine ? 'The route service is slow right now.' : 'You are offline.', far ? null : 'retryRoute') + '<div class="row"><button id="back">← Back</button></div>');
+    document.querySelectorAll('[data-m]').forEach(b => (b.onclick = () => directions(dest, b.dataset.m)));
+    if (!far) $('#retryRoute').onclick = () => directions(dest, mode);
+    $('#back').onclick = home;
+    return;
+  }
   // Travel time: on Indian roads Valhalla tends to run long and OSRM short, so the estimate is the
   // average of the two engines for the same trip, applied to every route option.
   const o = await osrmCar;
+  // Bikes: there is no second bike engine, so the car time is used with 15% added (bikes are a little slower
+  // on highways and can't use expressways).
   if (routes[0].src === 'valhalla' && o?.routes?.[0]) {
-    const v = Math.min(...routes.map(r => r.duration)), f = Math.min(1.2, Math.max(0.6, (v + o.routes[0].duration) / 2 / v));
+    const other = o.routes[0].duration * (mode === 'car' ? 1 : 1.15);
+    const v = Math.min(...routes.map(r => r.duration)), f = Math.min(1.2, Math.max(0.6, (v + other) / 2 / v));
     routes.forEach(r => { r.duration *= f; r.blended = true; });
   }
   routes.forEach(r => { r.nh = nhShare(r); if (mode !== 'foot') findCurves(r); });
   // Pick: fastest, or with "prefer National Highways" the route with most NH that's at most 20% slower.
   const fastest = Math.min(...routes.map(r => r.duration));
   let pick = routes.findIndex(r => r.duration === fastest);
-  if (preferNH && mode !== 'foot') routes.forEach((r, i) => { if (r.duration <= fastest * 1.2 && r.nh.pct > routes[pick].nh.pct + 10) pick = i; });
+  const shortest = Math.min(...routes.map(r => r.distance));
+  if (preferNH && mode !== 'foot') routes.forEach((r, i) => { if (r.duration <= fastest * 1.2 && r.distance <= shortest * 1.15 && r.nh.pct > routes[pick].nh.pct + 10) pick = i; });
   route = { dest, mode, routes, pick, fastest };
   drawRoute();
   if (trafficKey && mode !== 'foot') liveETA(from, dest, mode, routes);
@@ -792,7 +807,7 @@ function drawRoute(keepView) {
   if (!keepView) map.fitBounds(main.getBounds().pad(0.15));
   const hz = r.hazardFail ? '<p class="muted">Could not check speed breakers and tolls right now. Drive mode still warns about speed breakers as you go.</p>' : r.longTrip ? '<p class="muted">Long trip: speed breakers are checked as you drive, a few kilometres ahead.</p>' : '';
   const loading = mode !== 'foot' && !r.bumps && !r.hazardFail && !r.longTrip;
-  const tollLine = r.tolls ? (r.tolls.length ? `<p>🛂 <b>${r.tolls.length} toll plaza${r.tolls.length > 1 ? 's' : ''}</b>: ${r.tolls.map(t => esc(t.name || 'unnamed')).join(', ')}. <span class="muted">Toll amounts aren't in the free map data; FASTag deducts them.</span></p>` : '<p>🛂 No toll plazas mapped on this route.</p>') : (r.hasToll ? '<p>🛂 This route has tolls.</p>' : '');
+  const tollLine = r.tolls ? (r.tolls.length ? `<p>🛂 <b>${r.tolls.length} toll plaza${r.tolls.length > 1 ? 's' : ''}</b>${(n => n.length ? ', including ' + n.map(esc).join(', ') : '')([...new Set(r.tolls.map(t => t.name).filter(Boolean))])}. <span class="muted">Toll amounts aren't in the free map data; FASTag deducts them.</span></p>` : '<p>🛂 No toll plazas mapped on this route.</p>') : (r.hasToll ? '<p>🛂 This route has tolls.</p>' : '');
   showSheet(`<h2>➜ ${esc(dest.name)}</h2>
     <div class="seg">${MODES.map(([k, l]) => `<button data-m="${k}" class="${k === mode ? 'on' : ''}">${l}</button>`).join('')}</div>
     ${routes.live ? `<p class="live">🚦 <b>${fmtTime(routes.live.time)}</b> with live traffic${routes.live.delay > 120 ? `, ${fmtTime(routes.live.delay)} of delays` : ', little delay from traffic'} <span class="muted">(TomTom, its own best route, ${Math.round(routes.live.km)} km)</span></p>` : ''}
@@ -928,7 +943,7 @@ function onDrive(pos) {
     $('#nextBump').textContent = `Speed breaker in ${fmtDist(next.dd)}`; bar.classList.add('alert');
     if (!warned.has(next.id)) { warned.add(next.id); say(`Speed breaker in ${Math.round(next.dd / 10) * 10} metres`); navigator.vibrate?.([200, 100, 200]); }
   } else if (bumpDataOK === false) { $('#nextBump').textContent = '⚠️ Speed breaker data didn\'t load: no bump warnings right now'; bar.classList.remove('alert'); if (!warned.has('nodata')) { warned.add('nodata'); say('Speed breaker data did not load. I can\'t warn you about bumps right now.'); } }
-  else { $('#nextBump').textContent = bumpDataOK ? 'No mapped speed breaker ahead' : 'Loading speed breakers…'; bar.classList.remove('alert'); if (bumpDataOK) warned.delete('nodata'); }
+  else { $('#nextBump').textContent = bumpDataOK ? 'No mapped bump ahead' : 'Loading bumps…'; bar.classList.remove('alert'); if (bumpDataOK) warned.delete('nodata'); }
 }
 
 /* ---------- live traffic (TomTom, needs the user's own free key) ---------- */

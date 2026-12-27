@@ -10,8 +10,13 @@ OUT = os.path.join(os.path.dirname(__file__), '..', 'data', 'places.json')
 SERVERS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter']
 Q = ('[out:json][timeout:600];area["ISO3166-1"="IN"][admin_level=2]->.in;'
      '(node["place"~"^(city|town|suburb)$"](area.in);'
+     'nwr["tourism"~"^(attraction|viewpoint|theme_park|zoo|museum)$"]["wikidata"](area.in);'
      'node["tourism"~"^(attraction|viewpoint)$"]["name:en"](area.in);'
-     'node["amenity"="place_of_worship"]["wikidata"](area.in););out tags center;')
+     'node["natural"~"^(peak|hill)$"]["wikidata"](area.in);'
+     'nwr["leisure"~"^(park|nature_reserve)$"]["wikidata"](area.in);'
+     'nwr["waterway"="waterfall"]["name"](area.in);node["natural"="waterfall"]["name"](area.in);'
+     'nwr["natural"~"^(beach|water)$"]["wikidata"](area.in);'
+     'nwr["amenity"="place_of_worship"]["wikidata"](area.in););out tags center;')
 KIND = {'city': 'c', 'town': 't', 'suburb': 's'}
 
 def query(q):
