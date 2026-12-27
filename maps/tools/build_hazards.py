@@ -36,23 +36,31 @@ def query(q):
             time.sleep(10 + attempt * 10)
     raise RuntimeError('all servers failed')
 
-def write_index(index, failed):
+def write_index(index, failed, empty):
     with open(os.path.join(OUT, 'index.json'), 'w') as f:
-        json.dump({'built': time.strftime('%Y-%m-%d'), 'cells': index, 'failed': failed}, f, separators=(',', ':'))
+        json.dump({'built': time.strftime('%Y-%m-%d'), 'cells': index, 'failed': failed, 'empty': sorted(empty)}, f, separators=(',', ':'))
 
 def main():
     os.makedirs(OUT, exist_ok=True)
     only = sys.argv[1:]  # optional "lat_lon" cells for a quick test
     cells = [(lat, lon) for lat in range(6, 37) for lon in range(68, 98) if cell_near_india(lat, lon)]
     if only: cells = [tuple(map(int, c.split('_'))) for c in only]
-    print(len(cells), 'cells', flush=True)
-    index, failed = {}, []
+    # Keep what earlier runs got, and do the cells they missed or failed first, so a run cut short
+    # by the time limit still fills the gaps.
+    try: prev = json.load(open(os.path.join(OUT, 'index.json')))
+    except Exception: prev = {}
+    index, empty = dict(prev.get('cells', {})), set(prev.get('empty', []))
+    done = set(index) | empty
+    if not only: cells.sort(key=lambda c: f'{c[0]}_{c[1]}' in done)
+    print(len(cells), 'cells,', len([c for c in cells if f'{c[0]}_{c[1]}' not in done]), 'not done yet', flush=True)
+    failed = []
     for n, (lat, lon) in enumerate(cells):
         bb = f'{lat},{lon},{lat + 1},{lon + 1}'
         q = (f'[out:json][timeout:170];(node["traffic_calming"~"^(bump|hump|table|cushion|rumble_strip|dip|yes)$"]({bb});'
              f'node["barrier"="toll_booth"]({bb});way["barrier"="toll_booth"]({bb}););out center tags;')
         try: d = query(q)
-        except Exception: failed.append(f'{lat}_{lon}'); continue
+        except Exception:
+            failed.append(f'{lat}_{lon}'); continue
         b, t = [], []
         for e in d['elements']:
             la, lo = e.get('lat', e.get('center', {}).get('lat')), e.get('lon', e.get('center', {}).get('lon'))
@@ -62,12 +70,14 @@ def main():
         path = os.path.join(OUT, f'{lat}_{lon}.json')
         if b or t:
             with open(path, 'w') as f: json.dump({'b': b, 't': t}, f, separators=(',', ':'))
-            index[f'{lat}_{lon}'] = [len(b), len(t)]
-        elif os.path.exists(path): os.remove(path)
+            index[f'{lat}_{lon}'] = [len(b), len(t)]; empty.discard(f'{lat}_{lon}')
+        else:
+            index.pop(f'{lat}_{lon}', None); empty.add(f'{lat}_{lon}')
+            if os.path.exists(path): os.remove(path)
         print(f'{n + 1}/{len(cells)} {lat}_{lon}: {len(b)} bumps, {len(t)} tolls', flush=True)
-        if not only: write_index(index, failed)  # after every cell, so a run cut short still leaves usable data
+        if not only: write_index(index, failed, empty)  # after every cell, so a run cut short still leaves usable data
         time.sleep(2)
-    if not only: write_index(index, failed)
+    if not only: write_index(index, failed, empty)
     print('done; failed cells:', failed)
 
 if __name__ == '__main__':
