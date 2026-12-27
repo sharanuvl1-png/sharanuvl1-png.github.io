@@ -246,11 +246,17 @@ async function search(pickFirst) {
       } catch { failed = true; /* the built-in list may still have it */ }
     }
     const mine = await local;
-    // Built-in matches that the online search missed go first when the online results don't look like the
-    // words typed (a misspelling), otherwise after them.
-    const k = soundKey(q), looksRight = online.slice(0, 3).some(o => soundKey(o.name).includes(k.split(' ')[0].slice(0, 4)));
+    // Rank everything by how closely its name matches the words typed (sound-alike), keeping each
+    // service's own order within the same closeness; built-in cities and towns win ties.
+    const k = soundKey(q);
+    const closeness = n => { const key = soundKey(n); if (key === k) return 0; if (key.startsWith(k)) return key.length - k.length <= 2 ? 0.3 : 0.8;
+      const w = editDist(k, key, 3), pre = key.length > k.length ? editDist(k, key.slice(0, k.length), 3) + 0.6 : 9; return Math.min(w, pre, 4); };
     const extra = mine.filter(m => !online.some(o => dist(o, m) < 3000 && soundKey(o.name) === soundKey(m.name)));
-    items = looksRight ? [...online, ...extra] : [...extra, ...online];
+    const localScore = m => Math.min(closeness(m.name), m.score) - ({ c: 0.3, t: 0.2 }[m.tags.type] || 0);
+    const twin = o => mine.find(m => dist(o, m) < 3000 && soundKey(o.name) === soundKey(m.name));
+    const ranked = [...online.map((o, i) => { const t = twin(o); return { o, s: Math.min(closeness(o.name), t ? localScore(t) : 9) + i * 0.01 }; }),
+      ...extra.map((m, i) => ({ o: m, s: localScore(m) + i * 0.01 }))];
+    items = ranked.sort((a, b) => Math.round(a.s) - Math.round(b.s) || a.s - b.s).map(r => r.o);
     items = items.slice(0, 10);
     if (failed && !items.length) slowNet();
   });
