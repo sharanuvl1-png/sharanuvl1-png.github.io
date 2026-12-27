@@ -1,0 +1,27 @@
+name: Raasta Maps built-in place names
+# Rebuilds maps/data/places.json from OpenStreetMap. Run it by hand from the Actions tab (no schedule).
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: raasta-places
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Download from OpenStreetMap
+        run: python3 maps/tools/build_places.py
+      - name: Commit the data
+        run: |
+          git config user.name "raasta-data-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add maps/data/places.json
+          if git diff --cached --quiet; then echo "No changes"; exit 0; fi
+          git commit -m "Raasta Maps: refresh built-in place names from OpenStreetMap"
+          git pull --rebase origin main
+          git push origin HEAD:main
