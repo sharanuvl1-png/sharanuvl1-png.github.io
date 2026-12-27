@@ -988,4 +988,9 @@ function showAbout() {
 const hp = location.hash.match(/^#p=(-?[\d.]+),(-?[\d.]+),?(.*)$/);
 if (hp) openPlace({ name: decodeURIComponent(hp[3] || 'Shared place'), lat: +hp[1], lng: +hp[2] });
 else if (navigator.permissions) navigator.permissions.query({ name: 'geolocation' }).then(s => { if (s.state === 'granted') locate().catch(() => {}); }).catch(() => {});
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator) {
+  // When a new version takes over, reload once so the phone never keeps running an old copy.
+  const hadSW = !!navigator.serviceWorker.controller; let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadSW && !reloaded && !watchId) { reloaded = true; location.reload(); } });
+  navigator.serviceWorker.register('sw.js').then(r => { r.update(); document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && r.update()); }).catch(() => {});
+}
