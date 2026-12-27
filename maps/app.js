@@ -213,7 +213,7 @@ async function localMatches(q, c) {
       const start = key.length > k.length ? editDist(k, key.slice(0, k.length), max) + 0.6 : 9; // first part typed, misspelt
       best = Math.min(best, whole <= max ? whole : 9, start <= max + 0.6 && k.length >= 5 ? start : 9);
     }
-    if (best < 9) hits.push({ name: p.name, sub: KIND_LABEL[p.kind] || 'Place', lat: p.lat, lng: p.lng, score: best + ({ c: 0, t: .2, s: .4, p: .3 }[p.kind] || .5) + Math.min(dist(c, p) / 2e6, .5), tags: { type: p.kind } });
+    if (best < 9) hits.push({ name: p.name, sub: KIND_LABEL[p.kind] || 'Place', lat: p.lat, lng: p.lng, best, score: best + ({ c: 0, t: .2, s: .4, p: .3 }[p.kind] || .5) + Math.min(dist(c, p) / 2e6, .5), tags: { type: p.kind } });
   }
   return hits.sort((a, b) => a.score - b.score).slice(0, 6);
 }
@@ -241,7 +241,7 @@ async function search(pickFirst) {
     try { online = await photonSearch(q, c); }
     catch {
       try {
-        const d = await getJSON(`${NOMINATIM}/search?format=jsonv2&countrycodes=in&limit=8&q=${encodeURIComponent(q)}`, {}, 8000);
+        const d = await getJSON(`${NOMINATIM}/search?format=jsonv2&countrycodes=in&limit=8&viewbox=${c.lng - 3},${c.lat + 3},${c.lng + 3},${c.lat - 3}&q=${encodeURIComponent(q)}`, {}, 8000);
         online = d.map(r => ({ name: r.name || r.display_name.split(',')[0], sub: r.display_name, lat: +r.lat, lng: +r.lon, tags: { type: r.type } }));
       } catch { failed = true; /* the built-in list may still have it */ }
     }
@@ -252,12 +252,12 @@ async function search(pickFirst) {
     const closeness = n => { const key = soundKey(n); if (key === k) return 0; if (key.startsWith(k)) return key.length - k.length <= 2 ? 0.3 : 0.8;
       const w = editDist(k, key, 3), pre = key.length > k.length ? editDist(k, key.slice(0, k.length), 3) + 0.6 : 9; return Math.min(w, pre, 4); };
     const extra = mine.filter(m => !online.some(o => dist(o, m) < 3000 && soundKey(o.name) === soundKey(m.name)));
-    const localScore = m => Math.min(closeness(m.name), m.score) - ({ c: 0.3, t: 0.2 }[m.tags.type] || 0);
+    const localScore = m => Math.min(closeness(m.name), m.best) - ({ c: 0.3, t: 0.2 }[m.tags.type] || 0) + Math.min(dist(c, m) / 2e6, 0.4);
     const twin = o => mine.find(m => dist(o, m) < 3000 && soundKey(o.name) === soundKey(m.name));
     // A road named after a place ("Nandi Hills Road") comes after the place itself, unless a road was asked for.
     const wantsRoad = /\b(road|rd|street|st|marg|main|cross|highway|nh)\b/i.test(q);
     const roadPenalty = o => !wantsRoad && (o.tags?.key === 'highway' || /\b(road|rd|street|marg)\b/i.test(o.name) && !/\b(road|rd|street|marg)\b/i.test(q)) ? 0.7 : 0;
-    const ranked = [...online.map((o, i) => { const t = twin(o); return { o, s: Math.min(closeness(o.name), t ? localScore(t) : 9) + roadPenalty(o) + i * 0.01 }; }),
+    const ranked = [...online.map((o, i) => { const t = twin(o); return { o, s: Math.min(closeness(o.name), t ? localScore(t) : 9) + roadPenalty(o) + Math.min(dist(c, o) / 2e6, 0.4) + i * 0.01 }; }),
       ...extra.map((m, i) => ({ o: m, s: localScore(m) + i * 0.01 }))];
     items = ranked.sort((a, b) => Math.round(a.s) - Math.round(b.s) || a.s - b.s).map(r => r.o);
     items = items.slice(0, 10);
