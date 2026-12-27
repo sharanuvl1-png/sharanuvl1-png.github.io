@@ -174,6 +174,59 @@ document.addEventListener('click', e => { if (!e.target.closest('#top')) $('#res
 function photonLabel(p) {
   return [p.street && (p.housenumber ? p.housenumber + ' ' : '') + p.street, p.district || p.locality, p.city || p.county, p.state, p.postcode].filter(Boolean).join(', ');
 }
+/* ---------- built-in place names, matched with spelling forgiveness ---------- */
+// Common English spellings of Indian names vary (Tirupathi/Tirupati, Kodaikenal/Kodaikanal), so names are
+// reduced to a rough sound key before comparing, and up to 1-2 letters may still differ.
+const soundKey = w => w.toLowerCase().normalize('NFD').replace(/[^a-z0-9 ]/g, ' ')
+  .replace(/(th|dh)/g, 't').replace(/bh/g, 'b').replace(/kh|q/g, 'k').replace(/gh/g, 'g').replace(/ph/g, 'f').replace(/(sh|zh|ch)/g, 's').replace(/w/g, 'v').replace(/z/g, 'j').replace(/y/g, 'i')
+  .replace(/(ee|ii|ie)/g, 'i').replace(/(oo|uu|ou)/g, 'u').replace(/aa/g, 'a').replace(/([a-z])\1+/g, '$1').replace(/h(?= |$)/g, '').replace(/\s+/g, ' ').trim();
+function editDist(a, b, max) {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i]; let low = i;
+    for (let j = 1; j <= b.length; j++) { cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); low = Math.min(low, cur[j]); }
+    if (low > max) return max + 1; prev = cur;
+  }
+  return prev[b.length];
+}
+let gazetteer;
+function loadGazetteer() {
+  gazetteer ??= getJSON('data/places.json', {}, 20000).then(d => d.p.map(r => {
+    const names = [r[0], ...(r[4] ? r[4].split('|') : [])];
+    return { name: r[0], lat: r[1], lng: r[2], kind: r[3], keys: names.map(soundKey) };
+  })).catch(() => (gazetteer = undefined, []));
+  return gazetteer;
+}
+const KIND_LABEL = { c: 'City', t: 'Town', s: 'Area', p: 'Place' };
+async function localMatches(q, c) {
+  const list = await loadGazetteer(); if (!list.length) return [];
+  const k = soundKey(q); if (k.length < 3) return [];
+  const max = k.length <= 4 ? 0 : k.length <= 7 ? 1 : 2;
+  const hits = [];
+  for (const p of list) {
+    let best = 9;
+    for (const key of p.keys) {
+      if (key === k) { best = 0; break; }
+      if (k.length >= 4 && key.startsWith(k)) { best = Math.min(best, 0.5); continue; }
+      const whole = editDist(k, key, max);                       // whole name misspelt
+      const start = key.length > k.length ? editDist(k, key.slice(0, k.length), max) + 0.6 : 9; // first part typed, misspelt
+      best = Math.min(best, whole <= max ? whole : 9, start <= max + 0.6 && k.length >= 5 ? start : 9);
+    }
+    if (best < 9) hits.push({ name: p.name, sub: KIND_LABEL[p.kind] || 'Place', lat: p.lat, lng: p.lng, score: best + ({ c: 0, t: .2, s: .4, p: .3 }[p.kind] || .5) + Math.min(dist(c, p) / 2e6, .5), tags: { type: p.kind } });
+  }
+  return hits.sort((a, b) => a.score - b.score).slice(0, 6);
+}
+async function photonSearch(q, c) {
+  const url = `${PHOTON}?q=${encodeURIComponent(q)}&limit=8&lang=en&bbox=68,6.5,97.5,37.1&lat=${c.lat}&lon=${c.lng}`;
+  for (let i = 0; i < 2; i++) {
+    try {
+      const d = await getJSON(url, {}, 6000);
+      return d.features.map(f => ({ name: f.properties.name || photonLabel(f.properties), sub: photonLabel(f.properties), lat: f.geometry.coordinates[1], lng: f.geometry.coordinates[0], osm: f.properties.osm_type && (f.properties.osm_type + f.properties.osm_id), tags: { type: f.properties.osm_value } }));
+    } catch { if (i === 0) await new Promise(r => setTimeout(r, 400)); }
+  }
+  throw new Error('photon');
+}
 async function search(pickFirst) {
   const q = $('#q').value.trim(); const ul = $('#results');
   if (q.length < 2) { ul.hidden = true; return; }
@@ -183,16 +236,23 @@ async function search(pickFirst) {
   if (m) { ul.hidden = true; return openPlace({ name: q, lat: +m[1], lng: +m[2] }); }
   let items = [];
   await work('Searching…', async () => {
-  try {
-    const d = await getJSON(`${PHOTON}?q=${encodeURIComponent(q)}&limit=8&lang=en&bbox=68,6.5,97.5,37.1&lat=${c.lat}&lon=${c.lng}`);
-    items = d.features.map(f => ({ name: f.properties.name || photonLabel(f.properties), sub: photonLabel(f.properties), lat: f.geometry.coordinates[1], lng: f.geometry.coordinates[0], osm: f.properties.osm_type && (f.properties.osm_type + f.properties.osm_id), tags: { type: f.properties.osm_value } }));
-  } catch { /* fall back below */ }
-  if (!items.length) {
-    try {
-      const d = await getJSON(`${NOMINATIM}/search?format=jsonv2&countrycodes=in&limit=8&q=${encodeURIComponent(q)}`);
-      items = d.map(r => ({ name: r.name || r.display_name.split(',')[0], sub: r.display_name, lat: +r.lat, lng: +r.lon, tags: { type: r.type } }));
-    } catch { slowNet(); }
-  }
+    const local = localMatches(q, c).catch(() => []);
+    let online = [], failed = false;
+    try { online = await photonSearch(q, c); }
+    catch {
+      try {
+        const d = await getJSON(`${NOMINATIM}/search?format=jsonv2&countrycodes=in&limit=8&q=${encodeURIComponent(q)}`, {}, 8000);
+        online = d.map(r => ({ name: r.name || r.display_name.split(',')[0], sub: r.display_name, lat: +r.lat, lng: +r.lon, tags: { type: r.type } }));
+      } catch { failed = true; /* the built-in list may still have it */ }
+    }
+    const mine = await local;
+    // Built-in matches that the online search missed go first when the online results don't look like the
+    // words typed (a misspelling), otherwise after them.
+    const k = soundKey(q), looksRight = online.slice(0, 3).some(o => soundKey(o.name).includes(k.split(' ')[0].slice(0, 4)));
+    const extra = mine.filter(m => !online.some(o => dist(o, m) < 3000 && soundKey(o.name) === soundKey(m.name)));
+    items = looksRight ? [...online, ...extra] : [...extra, ...online];
+    items = items.slice(0, 10);
+    if (failed && !items.length) slowNet();
   });
   if (q !== $('#q').value.trim()) return;
   items.forEach(i => (i.d = dist(c, i)));
