@@ -91,6 +91,7 @@ a{color:var(--teal)}
 #drivebar.alert{background:#c2410c;animation:pulse 1s ease-in-out infinite alternate}
 @keyframes pulse{to{background:#ea580c}}
 body.driving #top,body.driving #sheet{display:none}
+body.driving.peek #sheet{display:flex;bottom:calc(env(safe-area-inset-bottom) + 84px);max-height:45vh;border-radius:22px}
 body.driving #fabs{bottom:calc(env(safe-area-inset-bottom) + 84px)}
 
 #player{position:fixed;left:10px;right:84px;bottom:calc(var(--sheet,180px) + 10px);z-index:1250;max-width:420px;background:var(--ink);color:#fff;border-radius:16px;overflow:hidden;box-shadow:0 8px 24px #0006}
@@ -138,3 +139,4 @@ body.dashcam #fabs,body.dashcam #curveWarn{display:none}
 #dashcam.roadview #dcNote{display:none}
 .ind{width:26px;height:24px;display:block}
 .live{background:#ecfdf5;border:1px solid #a7f3d0;border-radius:12px;padding:8px 10px;margin:6px 0}
+@media (max-width:420px){#drivebar{gap:4px;padding:8px}#drivebar button{padding:6px 7px;font-size:13px;min-width:34px}#driveInfo b{font-size:22px}#driveInfo{min-width:64px}}
