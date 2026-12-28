@@ -400,7 +400,7 @@ async function nearest(cat) {
       lat: e.lat ?? e.center?.lat, lng: e.lon ?? e.center?.lon, tags: e.tags || {},
       name: e.tags?.name || e.tags?.brand || e.tags?.operator || catLabel(cat)
     })).filter(p => p.lat != null));
-    const fromNominatim = new Promise(r => setTimeout(r, 4000)).then(() => nominatimNearby(cat, c, radius)).then(l => { if (!l.length) throw new Error('empty'); return l; });
+    const fromNominatim = new Promise(r => setTimeout(r, 2000)).then(() => nominatimNearby(cat, c, radius)).then(l => { if (!l.length) throw new Error('empty'); return l; });
     try { found = await work(`Finding ${catLabel(cat).toLowerCase()} within ${radius / 1000} km…`, () => Promise.any([fromOverpass, fromNominatim])); }
     catch (e) {
       if (e.errors?.every(x => x.message === 'empty')) found = [];
@@ -440,7 +440,7 @@ const myBumps = () => store.get('bumps', []);
 const bumpStyle = { radius: 6, color: '#fff', weight: 2, fillColor: '#f59e0b', fillOpacity: 1, interactive: false };
 function drawBumps() {
   bumpLayer.clearLayers();
-  if (!bumpsOn || map.getZoom() < 14) return;
+  if (!bumpsOn || map.getZoom() < 13) return;
   const b = map.getBounds().pad(0.1);
   bumpCache.forEach(ll => { if (b.contains(ll)) L.circleMarker(ll, bumpStyle).addTo(bumpLayer); });
   myBumps().forEach(ll => L.circleMarker(ll, { ...bumpStyle, fillColor: '#dc2626', interactive: true })
@@ -489,7 +489,7 @@ async function loadBumps(bounds) {
 let bumpTimer, bumpBusy = false;
 map.on('moveend', () => {
   drawBumps();
-  if (!bumpsOn || map.getZoom() < 15 || bumpBusy) return;
+  if (!bumpsOn || map.getZoom() < (hzIndex ? 13 : 15) || bumpBusy) return;
   clearTimeout(bumpTimer);
   bumpTimer = setTimeout(() => {
     bumpBusy = true;
@@ -500,7 +500,7 @@ function setBumpsBtn() { $('#bumpsBtn').classList.toggle('on', bumpsOn); }
 setBumpsBtn();
 $('#bumpsBtn').onclick = () => {
   bumpsOn = !bumpsOn; store.set('bumpsOn', bumpsOn); setBumpsBtn(); map.fire('moveend');
-  toast(bumpsOn ? (map.getZoom() < 15 ? 'Speed breakers on. Zoom in on a road to see them (orange dots).' : 'Speed breakers on (orange dots)') : 'Speed breakers hidden', 3500);
+  toast(bumpsOn ? (map.getZoom() < 13 ? 'Speed breakers on. Zoom in on a road to see them (orange dots).' : 'Speed breakers on (orange dots)') : 'Speed breakers hidden', 3500);
 };
 function addMyBump(ll) {
   const b = myBumps(); b.push({ lat: +ll.lat.toFixed(6), lng: +ll.lng.toFixed(6) }); store.set('bumps', b);
@@ -853,10 +853,51 @@ async function startDrive(rt) {
 function stopDrive() {
   if (watchId != null) navigator.geolocation.clearWatch(watchId);
   watchId = null; lastPos = null; heading = null; warned.clear(); nav = null; bumpDataOK = null;
-  document.body.classList.remove('driving'); $('#drivebar').hidden = true; $('#navbar').hidden = true; $('#curveWarn').hidden = true; $('#drivebar').classList.remove('alert');
+  document.body.classList.remove('driving', 'peek'); $('#drivebar').hidden = true; $('#navbar').hidden = true; $('#curveWarn').hidden = true; $('#drivebar').classList.remove('alert');
   wakeLock?.release?.(); wakeLock = null; speechSynthesis?.cancel(); fitFabs();
 }
 $('#stopDrive').onclick = () => { window.dashcam?.on && dashcam.stop(); stopDrive(); };
+// Food on the way: restaurants within about 600 m of the road ahead (next 30 km), nearest first.
+$('#foodBtn').onclick = () => foodAhead();
+function closePeek() { document.body.classList.remove('peek'); placesLayer.clearLayers(); }
+async function foodAhead() {
+  document.body.classList.add('peek');
+  const title = '<h2>🍽 Food on the way</h2>', back = '<div class="row"><button id="back">✕ Close</button></div>';
+  const show = html => { showSheet(title + html + back); $('#back').onclick = closePeek; };
+  if (!me) return show('<p class="muted">Waiting for GPS…</p>');
+  show('<p class="muted"><span class="spin"></span>Looking along the road ahead…</p>');
+  let pts = [];
+  if (nav) {
+    const c = nav.r.coords, start = nav.cum[nav.seg] || 0;
+    for (let i = nav.seg; i < c.length; i++) { const d = nav.cum[i] - start; if (d > 30000) break; if (!pts.length || d - pts.at(-1).d >= 1000) pts.push({ d, lat: c[i][1], lng: c[i][0] }); }
+  }
+  const ahead = pts.length > 1;
+  if (!ahead) pts = [{ d: 0, lat: me.lat, lng: me.lng }];
+  const line = pts.map(p => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`).join(',');
+  const fromOverpass = overpass(`(nwr["amenity"~"^(restaurant|fast_food|food_court)$"](around:${ahead ? 600 : 3000},${line}););out center tags 150;`, 12000)
+    .then(d => d.elements.map(e => ({ lat: e.lat ?? e.center?.lat, lng: e.lon ?? e.center?.lon, tags: e.tags || {}, name: e.tags?.name || e.tags?.brand || 'Restaurant' })).filter(p => p.lat != null));
+  const fromNominatim = new Promise(r => setTimeout(r, 2500)).then(() => Promise.all(pts.filter((_, i) => i % 8 === 0).slice(0, 4).map(p => nominatimNearby('topfood', p, ahead ? 1500 : 3000).catch(() => []))))
+    .then(l => { l = l.flat(); if (!l.length) throw new Error('empty'); return l; });
+  let found;
+  try { found = await work('Finding food on the way…', () => Promise.any([fromOverpass, fromNominatim])); }
+  catch { return show(errBox(navigator.onLine ? 'The places services are busy right now.' : 'You are offline.', 'retryFood')), ($('#retryFood').onclick = foodAhead); }
+  // How far along the road each place is (distance to the nearest route point ahead, plus that point's distance).
+  found.forEach(p => { let best = Infinity; for (const q of pts) { const x = q.d + dist(q, p); if (dist(q, p) < 1500 && x < best) best = x; } p.d = Number.isFinite(best) ? best : dist(me, p); });
+  const seen = new Set(); found = found.filter(p => { const k = p.name + Math.round(p.lat * 1e3) + Math.round(p.lng * 1e3); if (seen.has(k)) return false; seen.add(k); return true; });
+  found.sort((a, b) => a.d - b.d); found = found.slice(0, 25);
+  if (!found.length) return show(`<p class="muted">No restaurants mapped ${ahead ? 'along the next 30 km' : 'within 3 km'}.</p>`);
+  placesLayer.clearLayers();
+  found.forEach(p => L.marker([p.lat, p.lng], { icon: L.divIcon({ className: 'pin', html: '🍽', iconSize: [22, 22], iconAnchor: [11, 11] }) }).addTo(placesLayer));
+  show(`<p class="muted">${found.length} ${ahead ? 'along the road ahead' : 'near you'}, nearest first. Free map data has no star ratings: tap Reviews for Google ratings.</p><ul class="list" id="foodList"></ul>`);
+  found.forEach(p => {
+    const li = document.createElement('li');
+    const veg = p.tags['diet:vegetarian'] === 'only' ? '<span class="tag">Pure veg</span>' : '';
+    li.innerHTML = `<span class="dist">${fmtDist(p.d)}</span><div class="t"><b>${esc(p.name)}${veg}</b><small>${esc([p.tags.cuisine?.replace(/[;_]/g, ', '), p.tags.opening_hours].filter(Boolean).join(' · '))}</small></div><button class="rv">Reviews</button><button class="go">Go</button>`;
+    li.querySelector('.rv').onclick = () => window.open(`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(p.name + ' ' + p.lat.toFixed(5) + ',' + p.lng.toFixed(5))}`, '_blank', 'noopener');
+    li.querySelector('.go').onclick = () => { closePeek(); window.dashcam?.on && dashcam.stop(); stopDrive(); current = p; directions(p); };
+    $('#foodList').appendChild(li);
+  });
+}
 $('#dcBtn').onclick = () => window.dashcam?.toggle();
 $('#dcClose').onclick = () => window.dashcam?.stop();
 $('#hornBtn').onclick = () => window.dashcam?.horn();
